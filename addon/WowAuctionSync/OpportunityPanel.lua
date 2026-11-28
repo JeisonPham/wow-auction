@@ -270,7 +270,7 @@ function W.openOpportunities()
     if not panel then build() end
     panel:Show();rebuild()
     local region,market=W.scope()
-    local full=WowAuctionSyncDB and WowAuctionSyncDB.markets[market]
+    local full=WowAuctionSyncDB and region and W.marketBooks(WowAuctionSyncDB,region,market)
     if W.auctionOpen() and not W.scanBusy() then
         if not full or full.region~=region or not full.complete or time()-full.capturedAt>W.quoteAge then
             W.startScan("full")

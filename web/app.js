@@ -58,9 +58,17 @@ function hourly(value) {
       }) + " g/h"
     : "—";
 }
+const marketPrefix = location.pathname.match(/^\/m\/[^/]+\/[^/]+/)?.[0] || "";
+const dashboardPath = () => location.pathname.slice(marketPrefix.length) || "/";
+const marketSettings = $("marketSwitch").value || marketPrefix;
+const settingsKey = marketSettings ? "wam:" + marketSettings : "wam";
+$("marketSwitch").onchange = event => {
+  location.assign(event.target.value + dashboardPath() + location.search + location.hash);
+};
+for (const link of document.querySelectorAll("nav a")) link.href = marketPrefix + "/" + link.hash;
 let saved = {};
 try {
-  saved = JSON.parse(sessionStorage.wam || "{}");
+  saved = JSON.parse(sessionStorage[settingsKey] || (!marketPrefix && sessionStorage.wam) || "{}");
 } catch {}
 const validBatch = (n) => Number.isInteger(n) && n >= 1 && n <= 10000;
 if (!validBatch(saved.batchSize)) {
@@ -74,7 +82,7 @@ if (!validBatch(saved.batchSize)) {
 }
 const save = () => {
   try {
-    sessionStorage.wam = JSON.stringify(saved);
+    sessionStorage[settingsKey] = JSON.stringify(saved);
   } catch {}
 };
 let report,
@@ -124,7 +132,7 @@ function setup() {
   if (!routePage) document.title = titles[view()] + " · WoW Auction Monitor";
   $("routePage").hidden = $("routeBack").hidden = !routePage;
   if (routePage) {
-    $("routeBack").href = "/#" + routePage.from;
+    $("routeBack").href = marketPrefix + "/#" + routePage.from;
     $("routeBack").textContent = "← " + titles[routePage.from];
   }
   const v = view(),
@@ -1405,7 +1413,7 @@ async function refresh() {
   busy = true;
   try {
     await AuctionMath.load();
-    const res = await fetch("/api/dashboard", {
+    const res = await fetch(marketPrefix + "/api/dashboard", {
       headers: etag ? { "If-None-Match": etag } : {},
       cache: "no-store",
     });
@@ -1465,7 +1473,7 @@ document.addEventListener("click", event => {
   if (!anchor || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
       event.shiftKey || event.altKey || anchor.target || anchor.hasAttribute("download")) return;
   const url = new URL(anchor.href);
-  if (url.origin !== location.origin || !["/","/item","/route"].includes(url.pathname)) return;
+  if (url.origin !== location.origin || !["/","/item","/route"].some(path => marketPrefix + path === url.pathname)) return;
   event.preventDefault();
   navigateDashboard(url.href);
 });
@@ -1475,7 +1483,7 @@ window.addEventListener("pagehide", () => { ++trialRun; trialWorker?.terminate()
 
 window.addEventListener("pageshow", event => {
   if (!event.persisted) return;
-  try { saved = JSON.parse(sessionStorage.wam || JSON.stringify(saved)); } catch {}
+  try { saved = JSON.parse(sessionStorage[settingsKey] || JSON.stringify(saved)); } catch {}
   setup();
   warmTrials();
 });

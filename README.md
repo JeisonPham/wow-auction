@@ -2,6 +2,26 @@
 
 A local auction scanner and market dashboard for WoW Forever. The scanner evaluates 2,051 catalog recipes across 14 professions and class skill lines, including recipes your characters have never learned. The default market is **Forever-US / Normal-Alliance**.
 
+## Choose a server and faction
+
+Use **Auction house** in the dashboard header to switch markets. A standard installation includes **Normal Alliance**, **Normal Horde**, **PvP Alliance**, and **PvP Horde** in the configured region. Each market has its own prices, listings, characters, opportunities, scan queue, calendars, and supply-and-demand history. Switching on an item or route page keeps its address in the new market so you can compare it in another tab.
+
+`WOW_REGION` and `WOW_MARKET` select the default market at `/`. Use `WOW_MARKETS` in the **server’s `.env`** to set the additional markets. Unqualified entries use the default region. A region prefix selects another region, and a blank list serves only the default. This example enables four markets across two regions.
+
+```dotenv
+WOW_REGION=Forever-US
+WOW_MARKET=Normal-Alliance
+WOW_MARKETS=Normal-Horde,PvP-Horde,Forever-EU/Roleplay PvP-Alliance
+```
+
+Run `docker compose up -d --build --wait` after editing the server settings. The current Docker volume keeps the original market’s data. Additional markets have their own directories. Changing the default or disabling and later re-enabling a market preserves its saved data.
+
+On the **gaming PC**, put the same three settings in `client.env` and run `python3 start.py client` (Windows: `py -3 start.py client`). The launcher installs the updated add-on. Run `/wamsync full` at the faction capital on each character you want to scan, then `/reload`. One uploader sends the markets with saved data and downloads the matching queues. A TSM AppHelper file that omits its region is assigned only to the client’s primary region. For an exact custom upload URL, set `WOW_MARKETS` explicitly if the endpoint accepts more than one market.
+
+Bookmarks include the market, for example `/m/Forever-US/PvP-Horde/item?item=2770`. `GET /api/markets` lists the configured markets and URL prefixes. These prefixes also work for API reads such as `/m/Forever-US/PvP-Horde/api/report`. Unprefixed requests use the default market. The bundled uploader sends the region and market with each request.
+
+The catalog and built-in data providers target **WoW Forever**. Blizzard and Broker coverage varies by region and ruleset. You can configure a Blackwater market for supported provider prices. The in-game scanner collects Alliance and Horde capital auctions. Use `/wamsync status` to see the market identified in game.
+
 ## Upload from your gaming PC to a hosted REST API
 
 **WoW Auction Sync** scans the auction house and shows opportunities in-game. To send a scan to your online database, type `/reload` after the scan finishes. WoW writes the results to disk, and the Python uploader on your gaming PC sends them to your server over HTTPS. The client connects to the scanner’s REST API. The bundled server handles storage and displays the latest accepted snapshot on your dashboard.
@@ -10,7 +30,7 @@ A local auction scanner and market dashboard for WoW Forever. The scanner evalua
 
 1. Get the **server URL**, **upload token**, **region**, and **market** from your host. The upload token is the password the API uses to accept uploads. If you host the bundled scanner yourself, use the value of `WOW_UPLOAD_TOKEN` from the server’s `.env` beside `start.py`. For a new server, follow [Host on a domain](#host-on-a-domain).
 2. On the gaming PC, extract the **full scanner source package** and open the folder containing `start.py`. The launcher runs with Python 3. The add-on reads auction listings in WoW, and the client uploads those saved listings, stack sizes and buyouts as soon as you reload or log out. TSM Desktop is optional.
-3. Create a plain-text file named **`client.env`** beside `start.py` on the gaming PC. For the bundled scanner, use the following example. Replace `auction.example.com` with your domain and use the same region and market as your server.
+3. Create a plain-text file named **`client.env`** beside `start.py` on the gaming PC. For the bundled scanner, use the following example. Replace `auction.example.com` with your domain and use the region and markets you play on, as configured on your server.
 
 ```dotenv
 WOW_SERVER_URL=https://auction.example.com
@@ -79,7 +99,7 @@ WOW_BROKER_URLS=auto
 WOW_BROKER_DELAY_SECONDS=5
 ```
 
-2. In the server project folder, run `docker compose up -d --build --wait`. Prices appear as individual pages complete. At the default five-second delay a catalog pass takes at least 2 hours 48 minutes, plus request time. The next pass starts an hour after completion. The server reads **Lowest buyout** and **Last seen** for its configured region, ruleset and faction. Missing listings leave previous observations at their original timestamps. A rate limit delays further requests, and an access denial pauses fetching until restart.
+2. In the server project folder, run `docker compose up -d --build --wait`. Prices appear as individual pages complete. At the default five-second delay a single-market catalog pass takes at least 2 hours 48 minutes, plus request time. All enabled markets share the request delay and rate-limit backoff. The next pass starts an hour after completion. The server reads **Lowest buyout** and **Last seen** for its configured region, ruleset and faction. Missing listings leave previous observations at their original timestamps. A rate limit delays further requests, and an access denial pauses fetching until restart.
 3. On the dashboard, **Booty Bay Broker prices** shows fresh coverage, the last server pull and any error. Use `docker compose logs -f dashboard` for the pull log. Expand an item to see its Broker buyout and observation time. A scan that finds zero stock updates the checked quantity. The latest recorded unit price remains available for planning.
 4. On the **gaming PC**, run `py -3 start.py client` (macOS or Linux: `python3 start.py client`), scan at the auction house and type `/reload` to upload. The client uses the prices observed in WoW and works without TSM Desktop. To also upload existing TSM AppHelper estimates for planning, run `start.py client --include-tsm` with your usual Python command.
 
@@ -110,7 +130,7 @@ On the server, extract the project and run the two Docker Compose setup commands
 
 Point your domain’s DNS at the server. On that host, configure your HTTPS reverse proxy to forward the domain’s paths, including `/api/`, to `http://127.0.0.1:8765` and pass through the `Authorization` header. From the gaming PC, open `https://auction.example.com/healthz` using your own domain. The bundled service responds with `ok`. Give the gaming PC that domain’s base URL and the server’s upload token.
 
-The bundled scanner stores the accepted snapshot at `/data/scan-upload.json.gz` inside the `dashboard-data` Docker volume and restores it after a restart. Keep the same Compose project name when updating to reuse the volume. **Last upload** shows the server receipt time. **Estimate age** tracks the TSM estimate timestamp.
+The bundled scanner stores the accepted snapshot at `/data/scan-upload.json.gz` inside the `dashboard-data` Docker volume for the original market. Each additional market uses `/data/markets/<region>/<market>/scan-upload.json.gz`. The server restores each market after a restart. Keep the same Compose project name when updating to reuse the volume. **Last upload** shows the server receipt time. **Estimate age** tracks the TSM estimate timestamp.
 
 Set `WOW_PORT` in the server's `.env` to change the host port. The server also fetches public TSM estimates. Set `WOW_TSM_PUBLIC=0` to disable the public TSM feed. A native server uses `python3 start.py server --native` with Rust, curl and Python 3 with the standard sqlite3 module installed and stores data in `local-data/`.
 
@@ -224,7 +244,7 @@ _forever_/WTF/Account/<account>/SavedVariables/WowAuctionSync.lua
 | --- | --- |
 | **HTTP 401: invalid bearer token** | Use the value of the host’s upload token at the prompt, without the `WOW_UPLOAD_TOKEN=` prefix or the word `Bearer`. If the uploader uses a token file or an environment variable, check that value and restart the client. |
 | **HTTP 404** or an unexpected HTML response | Check the URL setting. Use the domain root with `WOW_SERVER_URL`, or the exact upload path with `WOW_UPLOAD_URL`. On a self-hosted server, verify that the reverse proxy forwards `/api/scans`. |
-| **HTTP 422** with a scope mismatch | Compare `WOW_REGION` and `WOW_MARKET` in the PC’s `client.env` with the region and market shown on the server dashboard. |
+| **HTTP 422** with a scope mismatch | Compare the client’s region and market with **Auction house** on the dashboard. HTTP 404 for a market means the server’s `WOW_MARKETS` list does not include it. |
 | **No saved database in WowAuctionSync.lua** | Update the add-on and restart the uploader from the same extracted package. In WoW, run `/reload`, `/wamsync roster`, then `/reload` again. Check the file above for your active account. The uploader can skip an empty account file when another account has data for the selected market. |
 | **Waiting for in-game data** | Run `/wamsync status` and compare its region and market with the uploader's settings. Confirm that `--wow-dir` points to the installation you play. After a roster capture or completed scan, use `/reload` and check the file path printed by the uploader. |
 | **Waiting for TSM Desktop AppHelper prices** | Update the PC files and restart with `start.py client` to upload saved auction-house scans. If you opted into TSM estimates, confirm that AppHelper has synced the selected market. |

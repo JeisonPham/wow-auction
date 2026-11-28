@@ -1,17 +1,17 @@
 "use strict";
 
 function readRouteAddress() {
-  if (!["/route","/item"].includes(location.pathname)) return null;
+  if (!["/route","/item"].includes(dashboardPath())) return null;
   const q = new URLSearchParams(location.search);
   return {
-    detail: location.pathname === "/item",
+    detail: dashboardPath() === "/item",
     item: Number(q.get("item")),
     kind: q.get("exit"),
     recipe: q.get("recipe") ?? "",
     path: q.get("path") || "direct",
     from: Object.hasOwn(titles, q.get("from"))
       ? q.get("from")
-      : location.pathname === "/item" ? "market" : "opportunities",
+      : dashboardPath() === "/item" ? "market" : "opportunities",
   };
 }
 
@@ -20,7 +20,7 @@ function routeHref(item, route, from) {
   if (route.recipe_id != null) q.set("recipe", route.recipe_id);
   q.set("path", route.stages?.length ? "chain" : "direct");
   q.set("from", from);
-  return "/route?" + q;
+  return marketPrefix + "/route?" + q;
 }
 
 function routeMaterials(item, route, batch) {

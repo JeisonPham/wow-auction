@@ -76,10 +76,12 @@ function W.scope()
         elseif rule("PvP") then ruleset="PvP" else ruleset="Normal" end
     else
         local name=GetRealmName()
-        ruleset=({PvE="Normal",Normal="Normal",PvP="PvP",Roleplay="Roleplay",["Roleplay PvP"]="Roleplay PvP",Hardcore="Hardcore"})[name]
+        ruleset=({PvE="Normal",Normal="Normal",PvP="PvP",Roleplay="Roleplay",["Roleplay PvP"]="Roleplay PvP",Hardcore="Hardcore",RP="Roleplay",["RP-PvP"]="Roleplay PvP"})[name]
+        if not ruleset and name and name:match("^[A-Za-z0-9]+[A-Za-z0-9 %-]*$") then ruleset=name end
     end
     if ruleset then return "Forever-"..region:upper(), ruleset.."-"..faction end
 end
+local migratedDB
 local function database()
     if WowAuctionSyncDB == nil then WowAuctionSyncDB = {} end
     local db = WowAuctionSyncDB
@@ -89,6 +91,23 @@ local function database()
     db.markets = db.markets or {}
     db.targeted = db.targeted or {}
     db.profiles = db.profiles or {}
+    if migratedDB~=db then
+        for _,records in ipairs({db.markets,db.targeted}) do
+            local old={}
+            for market,record in pairs(records) do
+                if type(market)=="string" and not market:find("/",1,true) and type(record)=="table" and record.region then
+                    old[#old+1]=market
+                end
+            end
+            for _,market in ipairs(old) do
+                local record=records[market]
+                local key=record.region.."/"..market
+                if not records[key] then records[key]=record end
+                records[market]=nil
+            end
+        end
+        migratedDB=db
+    end
     return db
 end
 function W.profile()
@@ -145,10 +164,11 @@ end
 local function publishChecks()
     if not next(job.checkedAt) then return end
     local records = WowAuctionSyncDB.targeted
-    local rec = records[job.market]
+    local key = job.region.."/"..job.market
+    local rec = records[key]
     if not rec or not rec.complete or rec.region~=job.region then
         rec={region=job.region,complete=true,capturedAt=job.scanTime,items={},checked={},checkedAt={}}
-        records[job.market]=rec
+        records[key]=rec
     elseif not rec.checkedAt then
         rec.checkedAt={}
         for id in pairs(rec.checked) do rec.checkedAt[id]=rec.capturedAt end
@@ -179,7 +199,7 @@ end
 local function finishSnapshot(complete)
     local db=WowAuctionSyncDB
     if complete then
-        db.markets[job.market]={region=job.region,capturedAt=job.scanTime,items=job.items,complete=true}
+        db.markets[job.region.."/"..job.market]={region=job.region,capturedAt=job.scanTime,items=job.items,complete=true}
         if W.quotesChanged then W.quotesChanged() end
     end
     local ids=W.missingOpportunityItems(job.profile,db,job.region,job.market,time())
@@ -357,7 +377,7 @@ function W.startScan(mode, ids)
     end
     local expires
     if mode=="scan" and not ids then
-        local queue=WowAuctionSyncQueue
+        local queue=(WowAuctionSyncQueues and WowAuctionSyncQueues[region.."/"..market]) or WowAuctionSyncQueue
         if not queue or queue.region~=region or queue.market~=market or queue.expiresAt<time() or #queue.items==0 then
             say("No current queue for this market.");return false
         end

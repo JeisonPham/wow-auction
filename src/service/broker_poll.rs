@@ -12,6 +12,9 @@ use std::{
 };
 
 const HOUR: u64 = 3600;
+// Every market queries the same provider. Share the interval and Retry-After
+// deadline so enabling more markets does not multiply the configured request rate.
+static NEXT_REQUEST: Mutex<u64> = Mutex::new(0);
 
 pub(super) fn targets(setting: &str) -> Result<Vec<String>> {
     if !setting.trim().eq_ignore_ascii_case("auto") {
@@ -91,13 +94,12 @@ pub(super) fn run(c: &Config, state: &Mutex<State>) {
         let mut error = None;
         let mut paused = false;
         let mut updated = 0;
-        for attempt in 0..c.broker_urls.len() {
+        for _ in 0..c.broker_urls.len() {
             let index = next_page;
             let url = &c.broker_urls[index];
             next_page = (index + 1) % c.broker_urls.len();
-            if attempt > 0 {
-                thread::sleep(Duration::from_secs(c.broker_delay));
-            }
+            let mut next_request = NEXT_REQUEST.lock().unwrap();
+            thread::sleep(Duration::from_secs(next_request.saturating_sub(now())));
             // The preview returns source observations directly. No scanner credentials
             // or HTTP call to our own API are needed for a server-owned pull.
             let result = Command::new(&python)
@@ -116,6 +118,7 @@ pub(super) fn run(c: &Config, state: &Mutex<State>) {
                 .env_remove("WOW_UPLOAD_TOKEN")
                 .env_remove("WOW_UPLOAD_TOKEN_FILE")
                 .output();
+            *next_request = now().saturating_add(c.broker_delay);
             let output = match result {
                 Ok(output) => output,
                 Err(e) => {
@@ -143,6 +146,7 @@ pub(super) fn run(c: &Config, state: &Mutex<State>) {
                         next_page = index;
                         let retry = String::from_utf8_lossy(&output.stdout);
                         delay = HOUR.max(retry.trim().parse().unwrap_or(HOUR));
+                        *next_request = now().saturating_add(delay);
                         break;
                     }
                     // End the pass on a transport failure and keep previously accepted quotes.

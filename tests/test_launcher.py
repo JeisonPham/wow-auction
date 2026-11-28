@@ -22,7 +22,7 @@ class LauncherTests(unittest.TestCase):
             path.write_text(upload + "\n# preserve this\nWOW_BLIZZARD_CLIENT_SECRET=existing")
             for _ in range(2):
                 start.token_file(root)
-            self.assertEqual(path.read_text(), upload + "\n# preserve this\nWOW_BLIZZARD_CLIENT_SECRET=existing\nWOW_BLIZZARD_CLIENT_ID=\n")
+            self.assertEqual(path.read_text(), upload + "\n# preserve this\nWOW_BLIZZARD_CLIENT_SECRET=existing\nWOW_BLIZZARD_CLIENT_ID=\nWOW_MARKETS=Normal-Alliance,Normal-Horde,PvP-Alliance,PvP-Horde\n")
 
     def test_install_mode_on_a_fresh_game_repairs_files_and_keeps_queue(self):
         script = Path(start.__file__).resolve()

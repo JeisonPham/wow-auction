@@ -669,3 +669,7 @@ td > .item-link { display: block; font-size: .85rem; }
 .sd-values { margin: .75rem 0 1rem; padding-top: .8rem; border-top: 1px solid var(--line); }
 .sd-values dt { color: var(--muted); font-size: .85rem; }
 .sd-values dd { margin: .15rem 0 0; font-weight: 600; }
+
+.market-switch { display:flex; align-items:center; gap:.5rem; font-size:.85rem; color:var(--muted); }
+.market-switch select { max-width:min(62vw,24rem); }
+@media(max-width:760px) { .rail,.connection { flex-wrap:wrap; } .market-switch { flex-wrap:wrap; } }

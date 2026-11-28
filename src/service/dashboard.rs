@@ -123,7 +123,7 @@ pub(super) fn serve(r: Request, published: &Published) {
             Header::from_bytes("Content-Type", "application/json").unwrap(),
             Header::from_bytes("ETag", tag).unwrap(),
             Header::from_bytes("Cache-Control", "no-cache").unwrap(),
-            Header::from_bytes("Vary", "Accept-Encoding").unwrap(),
+            Header::from_bytes("Vary", "Accept-Encoding, X-WoW-Region, X-WoW-Market").unwrap(),
         ],
         std::io::Cursor::new(data.clone()),
         Some(data.len()),

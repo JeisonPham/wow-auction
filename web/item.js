@@ -3,7 +3,7 @@
 const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const observedNumber = n => n == null ? "—" : n.toLocaleString(undefined, {maximumFractionDigits: 1});
 function itemHref(id) {
-  return "/item?" + new URLSearchParams({item: id, from: routePage?.from || view()});
+  return marketPrefix + "/item?" + new URLSearchParams({item: id, from: routePage?.from || view()});
 }
 function itemLink(id, name) {
   return '<a class="item-link" href="' + esc(itemHref(id)) + '">' + esc(name) + '</a>';

@@ -49,8 +49,9 @@ local function basket(lots, need)
     return costs[need], sizes[need]
 end
 
-local function marketBooks(db, region, market)
-    local full, target = db.markets[market], db.targeted[market]
+function W.marketBooks(db, region, market)
+    local key=region.."/"..market
+    local full, target = db.markets[key] or db.markets[market], db.targeted[key] or db.targeted[market]
     if not (full and full.complete and full.region == region) then full = nil end
     if not (target and target.complete and target.region == region) then target = nil end
     return full, target
@@ -71,7 +72,7 @@ end
 
 function W.missingOpportunityItems(profile, db, region, market, now)
     local cat, faction = W.catalog, UnitFactionGroup("player")
-    local full, target = marketBooks(db, region, market)
+    local full, target = W.marketBooks(db, region, market)
     local uses, ids = {}, {}
     local function consider(id)
         if uses[id] == nil then
@@ -120,7 +121,7 @@ end
 
 -- Called in short coroutine slices by the panel. No server estimate is a price source here.
 function W.evaluateOpportunities(cat, profile, db, region, market, batch, now, pulse)
-    local full, target = marketBooks(db, region, market)
+    local full, target = W.marketBooks(db, region, market)
     local book, metadata, earliestExpiry = {}, {}, INF
     local function meta(id)
         if not metadata[id] then

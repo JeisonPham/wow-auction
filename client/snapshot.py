@@ -42,7 +42,11 @@ def fingerprint(game, include_apphelper=True):
     return tuple(result)
 
 
-def apphelper(text, region, market, filename=""):
+class NoMarketData(ValueError):
+    """No observations for the selected market in this file generation."""
+
+
+def apphelper(text, region, market, filename="", allow_unscoped=True):
     # Desktop writes one LoadData call inside a loop for connected markets.
     # Resolve its literal realm list without executing the surrounding Lua.
     shared = r'for\s+_,\s*(\w+)\s+in\s+ipairs\(\s*\{([^{}]*)\}\s*\)\s+do\s+select\(2,\s*\.\.\.\)\.LoadData\(\s*"AUCTIONDB_NON_COMMODITY_DATA"\s*,\s*\1\s*,'
@@ -70,6 +74,8 @@ def apphelper(text, region, market, filename=""):
         explicit = re.findall(
             r"Forever[-/](US|EU|KR|TW|CN)\b", filename + " " + scope, re.IGNORECASE
         )
+        if not allow_unscoped and not secondary and not explicit:
+            continue
         if any(r.upper() != region.split("-")[-1].upper() for r in explicit):
             continue
 
@@ -147,7 +153,7 @@ def pack_checks(observations, full_time):
     return [groups[at] for at in sorted(groups, reverse=True)]
 
 
-def export(files, region, market):
+def export(files, region, market, *, allow_unscoped=True, cache=None):
     snap = dict(
         items={},
         professions={},
@@ -162,9 +168,14 @@ def export(files, region, market):
     per_item_times = False
     saved_path = None
     for path, _, _ in sorted(files, key=lambda f: (f[1], f[0])):
-        text = path.read_text(encoding="utf-8-sig")
+        if cache is not None and path in cache:
+            text = cache[path]
+        else:
+            text = path.read_text(encoding="utf-8-sig")
+            if cache is not None:
+                cache[path] = text
         if path.name.startswith("AppData"):
-            at, book = apphelper(text, region, market, str(path))
+            at, book = apphelper(text, region, market, str(path), allow_unscoped)
             if at > snap.get("estimate_at", 0):
                 snap.update(estimate_at=at, estimate_prices=book)
             continue
@@ -173,7 +184,12 @@ def export(files, region, market):
             continue
         saved_path = path
         name = SAVED_DATABASES[path.name.lower()]
-        db = named_table(text, name)
+        if cache is not None and (path, name) in cache:
+            db = cache[path, name]
+        else:
+            db = named_table(text, name)
+            if cache is not None:
+                cache[path, name] = db
         if db is None:
             # An unused account can have only comments, whitespace, or a nil assignment.
             content = re.sub(r"--[^\n]*", "", text).strip()
@@ -186,14 +202,16 @@ def export(files, region, market):
             raise ValueError(f"Unsupported SavedVariables version in {path}")
         if db.get("local_scan_failed") or db.get("warnings"):
             raise ValueError("Saved scan contains warnings")
-        full = db.get("markets", {}).get(market, {})
+        records = db.get("markets", {})
+        full = records.get(region + "/" + market, records.get(market, {}))
         if (
             full.get("region") == region
             and full.get("complete", True)
             and full["capturedAt"] >= snap.get("newest_price_at", 0)
         ):
             snap.update(newest_price_at=full["capturedAt"], prices=prices(full))
-        rec = db.get("targeted", {}).get(market, {})
+        records = db.get("targeted", {})
+        rec = records.get(region + "/" + market, records.get(market, {}))
         if rec.get("region") == region and rec.get("complete") is True:
             p = prices(rec)
             stamps = rec.get("checkedAt", {})
@@ -261,19 +279,19 @@ def export(files, region, market):
         or snap["items"]
         or snap.get("estimate_prices")
     ):
-        raise ValueError(
+        raise NoMarketData(
             f"Waiting for in-game data for {region} / {market}. Checked {saved_path}. "
             "Enable WoW Auction Sync, run "
             "/wamsync roster or finish /wamsync full, then /reload in WoW."
         )
     if not files:
-        raise ValueError(
+        raise NoMarketData(
             "Waiting for TSM AppHelper to sync, or for an in-game /reload after a roster or scan."
         )
     if all(path.name.startswith("AppData") for path, _, _ in files) and not snap.get(
         "estimate_prices"
     ):
-        raise ValueError(
+        raise NoMarketData(
             f"Waiting for Desktop AppHelper prices for {region} / {market}."
         )
     revision = max(f[1] for f in files) // 1000

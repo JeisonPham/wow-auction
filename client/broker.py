@@ -226,7 +226,7 @@ def main():
         if args.preview:
             print(json.dumps(book, indent=2))
         else:
-            receipt = request(url, secret, json.dumps(book).encode(), content_type="application/json")
+            receipt = request(url, secret, json.dumps(book).encode(), content_type="application/json", scope=(book["region"],book["market"]))
             print(f"Booty Bay Broker: {receipt['updated']} prices updated for {book['region']} / {book['market']}", flush=True)
         if not args.watch:
             return

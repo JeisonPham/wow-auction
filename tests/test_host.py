@@ -31,6 +31,7 @@ class HostTests(unittest.TestCase):
             WOW_BIND="127.0.0.1:0",
             WOW_UPLOAD_TOKEN=self.token,
             WOW_TSM_PUBLIC="0",
+            WOW_MARKETS="",
             WOW_DATA_DIR=self.temp.name,
             WOW_REGION="Forever-US",
             WOW_MARKET="Normal-Alliance",
@@ -75,6 +76,48 @@ class HostTests(unittest.TestCase):
             response = e
         with response:
             return response.status, response.read(), response.headers
+
+    def test_multi_market_routes_upload_history_and_default_change(self):
+        self.stop()
+        extras = "Normal-Horde,Forever-EU/Roleplay PvP-Horde"
+        self.start(WOW_MARKETS=extras)
+        scope = ("Forever-EU", "Roleplay PvP-Horde")
+        prefix = "/m/Forever-EU/Roleplay%20PvP-Horde"
+        listed = json.loads(self.req("/api/markets")[1])["markets"]
+        self.assertEqual([m["market"] for m in listed], ["Normal-Alliance", "Normal-Horde", scope[1]])
+        self.assertIn((prefix + '" selected').encode(), self.req(prefix + "/item?item=2770")[1])
+        at = int(time.time())
+        for path, region, market, cost in [("", "Forever-US", "Normal-Alliance", 13),
+                                           (prefix, *scope, 79)]:
+            bundle = dict(region=region,market=market,version=1,revision=42,snapshot={},
+                targeted=[dict(captured_at=at,listed_units={"2770":1},prices={"2770":dict(
+                    observed_at=at,units=1,auctions=1,total_buyout=cost,lots=[[1,cost,1]])})])
+            headers={"Content-Type":"application/gzip","X-WoW-Region":region,"X-WoW-Market":market}
+            res=self.req("/api/scans",gzip.compress(json.dumps(bundle).encode()),self.token,headers=headers)
+            self.assertEqual(res[0],202,res[1])
+            self.assertEqual(json.loads(self.req(path+"/api/scan-queue",token=self.token)[1])["market"],market)
+            self.assertEqual(json.loads(self.req(path+"/api/price-history?items=2770")[1])["items"]["2770"][0][1],cost)
+        self.assertEqual(self.req("/m/Forever-US/Normal-Horde/api/scan-queue",token=self.token)[0],503)
+        self.assertEqual(self.req("/m/Forever-US/Missing-Horde/api/report")[0],404)
+        self.assertEqual(self.req(prefix+"/api/report",headers={"X-WoW-Region":"Forever-US","X-WoW-Market":"Normal-Alliance"})[0],422)
+        tags = []
+        for path in ("",prefix):
+            deadline=time.monotonic()+90
+            while time.monotonic()<deadline:
+                code,data,h=self.req(path+"/api/dashboard")
+                if code==200 and json.loads(data).get("upload_revision")==42:
+                    report=json.loads(data)
+                    self.assertEqual(report["market"],scope[1] if path else "Normal-Alliance")
+                    tags.append(h["ETag"])
+                    break
+                time.sleep(.1)
+            else: self.fail("Market dashboard was not published")
+        self.assertNotEqual(*tags)
+        self.stop()
+        self.start(WOW_REGION=scope[0],WOW_MARKET=scope[1],WOW_MARKETS="Forever-US/Normal-Alliance")
+        for path,cost in [("",79),("/m/Forever-US/Normal-Alliance",13)]:
+            self.assertEqual(json.loads(self.req(path+"/api/price-history?items=2770")[1])["items"]["2770"][0][1],cost)
+            self.assertEqual(json.loads(self.req(path+"/api/scan-queue",token=self.token)[1])["upload_revision"],42)
 
     def test_routes_and_restore(self):
         self.assertEqual(self.req("/healthz")[:2], (200, b"ok\n"))

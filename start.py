@@ -15,7 +15,8 @@ from client.addon import install
 
 def token_file(root):
     path = root / ".env"
-    keys = ("WOW_BLIZZARD_CLIENT_ID", "WOW_BLIZZARD_CLIENT_SECRET")
+    fields = {"WOW_BLIZZARD_CLIENT_ID": "", "WOW_BLIZZARD_CLIENT_SECRET": "",
+              "WOW_MARKETS": "Normal-Alliance,Normal-Horde,PvP-Alliance,PvP-Horde"}
     if not path.exists():
         try:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -23,17 +24,17 @@ def token_file(root):
             return path
         with os.fdopen(fd, "w") as f:
             f.write("WOW_UPLOAD_TOKEN=" + secrets.token_hex(32) + "\n")
-            f.writelines(key + "=\n" for key in keys)
+            f.writelines(f"{key}={value}\n" for key,value in fields.items())
     else:
         # Upgrade an existing server config while preserving its credentials and comments.
         content = path.read_text(encoding="utf-8-sig")
         present = {line.partition("=")[0].strip() for line in content.splitlines() if "=" in line}
-        missing = [key for key in keys if key not in present]
+        missing = [key for key in fields if key not in present]
         if missing:
             with path.open("a", encoding="utf-8") as f:
                 if content and not content.endswith("\n"):
                     f.write("\n")
-                f.writelines(key + "=\n" for key in missing)
+                f.writelines(f"{key}={fields[key]}\n" for key in missing)
     return path
 
 
@@ -179,6 +180,10 @@ def install_client_addon(wow_dir, env):
 
 def client(root, args):
     env = settings(root / "client.env")
+    for option in ("region", "market", "markets"):
+        value = getattr(args, option, None)
+        if value is not None:
+            env["WOW_" + option.upper()] = value
     game = install_client_addon(args.wow_dir, env)
     upload_url = args.upload_url or (
         env.get("WOW_UPLOAD_URL") if not args.server else None
@@ -222,6 +227,9 @@ def main():
     parser.add_argument(
         "--once", action="store_true", help="Upload once and exit (client mode)"
     )
+    parser.add_argument("--region", help="Client region, for example Forever-EU")
+    parser.add_argument("--market", help="Client primary market, for example PvP-Horde")
+    parser.add_argument("--markets", help="Additional client markets, optionally prefixed by region")
     parser.add_argument("--include-tsm", action="store_true", help="Also upload local TSM AppHelper planning estimates (client mode)")
     parser.add_argument(
         "--desktop",
@@ -240,6 +248,8 @@ def main():
     )
     parser.add_argument("--wow-dir", help="WoW Forever game folder or its parent")
     args = parser.parse_args()
+    if any(value is not None for value in (args.region, args.market, args.markets)) and args.mode != "client":
+        parser.error("--region, --market and --markets are client options. Configure server markets in .env.")
     if args.include_tsm and args.mode != "client":
         parser.error("--include-tsm is a client option")
     if args.mode == "install":

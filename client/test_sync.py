@@ -142,6 +142,58 @@ class ScannerTests(unittest.TestCase):
                     write_queue(game, dict(q, **patch), b)
             self.assertEqual(queue.read_bytes(), before)
 
+    def test_one_client_routes_two_regions_with_separate_queues(self):
+        import json, gzip
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import os
+        from sync import sync
+
+        with tempfile.TemporaryDirectory() as folder:
+            game = Path(folder)
+            install(game)
+            path = game / "WTF/Account/A/SavedVariables/WowAuctionSync.lua"
+            path.parent.mkdir(parents=True)
+            # The old unqualified record and the newer scoped record belong to different regions.
+            path.write_text('WowAuctionSyncDB={version=1,markets={'
+                '["PvP-Horde"]={region="Forever-US",capturedAt=100,items={[1]={quantity=1,auctions=1,totalBuyout=13}}},'
+                '["Forever-EU/PvP-Horde"]={region="Forever-EU",capturedAt=100,items={[1]={quantity=1,auctions=1,totalBuyout=79}}}}}')
+            helper=game/"Interface/AddOns/TradeSkillMaster_AppHelper/AppData.lua"
+            helper.parent.mkdir()
+            helper.write_text('LoadData("AUCTIONDB_NON_COMMODITY_DATA","PvP-Horde",[[return {downloadTime=100,fields={"itemString","marketValueRecent","numAuctions"},data={{1,A,1}}}]])')
+            args = SimpleNamespace(wow_dir=game, bundle=None, region="Forever-US", market="PvP-Horde",
+                markets="Forever-EU/PvP-Horde,Normal-Horde", server="http://localhost", watch=True, poll=1)
+            uploaded, revisions, receipts = {}, {}, []
+            def server(url, secret, raw=None, *, scope, **kwargs):
+                if raw:
+                    b=json.loads(gzip.decompress(raw))
+                    self.assertEqual((b["region"],b["market"]),scope)
+                    uploaded[scope]=b["snapshot"]
+                    revisions[scope]=b["revision"]
+                    receipts.append(scope)
+                    return {"revision":b["revision"]}
+                self.assertIn(scope,uploaded)
+                now=int(time.time())
+                return dict(region=scope[0], market=scope[1], upload_revision=revisions[scope],
+                            items=[13 if scope[0]=="Forever-US" else 79], estimate_at=now, expires_at=now+60)
+            def save_one_market(_):
+                if len(receipts) == 2 and "totalBuyout=79" in path.read_text():
+                    stamp = max(f[1] for f in fingerprint(game)) + 2_000_000
+                    path.write_text(path.read_text().replace("totalBuyout=79", "totalBuyout=81"))
+                    os.utime(path, ns=(stamp,stamp))
+                else:
+                    raise KeyboardInterrupt
+            with (patch("sync.token",return_value="x"*32), patch("sync.request",side_effect=server),
+                  patch("sync.time.sleep",side_effect=save_one_market), self.assertRaises(KeyboardInterrupt)):
+                sync(args)
+            self.assertEqual(receipts,[("Forever-US","PvP-Horde"),("Forever-EU","PvP-Horde"),("Forever-EU","PvP-Horde")])
+            us,eu=uploaded["Forever-US","PvP-Horde"],uploaded["Forever-EU","PvP-Horde"]
+            self.assertEqual([us["prices"]["1"]["total_buyout"],eu["prices"]["1"]["total_buyout"]],[13,81])
+            self.assertTrue(us["estimate_prices"])
+            self.assertFalse(eu.get("estimate_prices"))
+            q=named_table((addon_path(game)/"Queue.lua").read_text(),"WowAuctionSyncQueues")
+            self.assertEqual([q[r+"/PvP-Horde"]["items"][1] for r in ("Forever-US","Forever-EU")],[13,79])
+
     def test_desktop_only_host_uses_matching_prices(self):
         import gzip
         import json
@@ -167,7 +219,7 @@ class ScannerTests(unittest.TestCase):
                 watch=False,
             )
 
-            def upload(url, secret, raw, *, allow_empty):
+            def upload(url, secret, raw, *, allow_empty, scope):
                 self.assertFalse(allow_empty)
                 self.assertTrue(url.endswith("/api/scans"))
                 bundle = json.loads(gzip.decompress(raw))
@@ -333,7 +385,7 @@ class ScannerTests(unittest.TestCase):
             )
             uploads = []
 
-            def accept(url, token, raw, *, allow_empty):
+            def accept(url, token, raw, *, allow_empty, scope):
                 self.assertFalse(allow_empty)
                 self.assertEqual(url, args.server + "/api/scans")
                 snap = json.loads(gzip.decompress(raw))

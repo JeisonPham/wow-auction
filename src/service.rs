@@ -3,6 +3,7 @@ mod broker_poll;
 mod dashboard;
 mod depth;
 mod history;
+mod markets;
 use crate::{
     feed::{self, BrokerBook, Feed},
     fresh, now, planner,
@@ -23,6 +24,7 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 use tiny_http::{Header, Request, Response, Server};
+#[derive(Clone)]
 struct Config {
     region: String,
     market: String,
@@ -208,6 +210,7 @@ fn respond(r: Request, code: u16, mime: &str, data: Arc<[u8]>, etag: Option<Stri
         vec![
             Header::from_bytes("Content-Type", mime).unwrap(),
             Header::from_bytes("Cache-Control", "no-cache").unwrap(),
+            Header::from_bytes("Vary", "X-WoW-Region, X-WoW-Market").unwrap(),
         ],
         std::io::Cursor::new(data),
         Some(size),
@@ -326,11 +329,12 @@ fn accept_broker(
     }
     Ok(json!({"updated":updated,"total":state.broker.items.len()}))
 }
-fn handle(mut r: Request, c: &Config, state: &Mutex<State>, published: &dashboard::Published) {
-    let path = r.url().split('?').next().unwrap_or("").to_owned();
+fn handle(mut r: Request, market: &markets::Market, path: &str) {
+    let c = &market.config;
+    let state = &market.state;
     let method = r.method().as_str().to_owned();
     let broker = path == "/api/bootybay/prices";
-    if broker || matches!(path.as_str(), "/api/scans" | "/api/scan-queue") {
+    if broker || matches!(path, "/api/scans" | "/api/scan-queue") {
         let auth = header(&r, "Authorization");
         if auth.len() != 1
             || !bool::from(
@@ -380,18 +384,23 @@ fn handle(mut r: Request, c: &Config, state: &Mutex<State>, published: &dashboar
         return fail(r, 405, "unsupported method");
     }
     if path == "/api/dashboard" {
-        return dashboard::serve(r, published);
+        return dashboard::serve(r, &market.published);
     }
     if path == "/auction.wasm" {
         static MODULE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/auction.wasm"));
         return respond(r, 200, "application/wasm", Arc::from(MODULE), None);
     }
-    let asset = match path.as_str() {
-        "/calculations.js" => Some(("text/javascript", include_str!("../web/calculations.js"))),
-        "/" | "/route" | "/item" => Some((
+    if matches!(path, "/" | "/route" | "/item") {
+        return respond(
+            r,
+            200,
             "text/html; charset=utf-8",
-            include_str!("../web/index.html"),
-        )),
+            market.html.clone(),
+            None,
+        );
+    }
+    let asset = match path {
+        "/calculations.js" => Some(("text/javascript", include_str!("../web/calculations.js"))),
         "/app.css" => Some(("text/css", include_str!("../web/app.css"))),
         "/warm.js" => Some(("text/javascript", include_str!("../web/warm.js"))),
         "/item.js" => Some(("text/javascript", include_str!("../web/item.js"))),
@@ -428,10 +437,7 @@ fn handle(mut r: Request, c: &Config, state: &Mutex<State>, published: &dashboar
         };
     }
     let mut s = state.lock().unwrap();
-    if matches!(
-        path.as_str(),
-        "/api/reagent-listings" | "/api/simulation-listings"
-    ) {
+    if matches!(path, "/api/reagent-listings" | "/api/simulation-listings") {
         let simulation = path == "/api/simulation-listings";
         let ids = r
             .url()
@@ -494,7 +500,7 @@ fn handle(mut r: Request, c: &Config, state: &Mutex<State>, published: &dashboar
         drop(s);
         return reply(r, 200, quote);
     }
-    let Some(data) = s.views.get(path.as_str()).cloned() else {
+    let Some(data) = s.views.get(path).cloned() else {
         return fail(r, 404, "unknown route");
     };
     let tag = format!("\"{:x}-{}\"", s.epoch, s.generation);
@@ -591,21 +597,9 @@ fn restore(c: &Config) -> Result<State> {
             .as_nanos(),
     })
 }
-pub fn run() -> Result<()> {
-    let c = Arc::new(config()?);
-    fs::create_dir_all(&c.dir).map_err(|e| e.to_string())?;
-    let lock = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(c.dir.join("dashboard.lock"))
-        .map_err(|e| e.to_string())?;
-    fs4::FileExt::try_lock_exclusive(&lock).map_err(|e| format!("data directory lock: {e}"))?;
-    let state = Arc::new(Mutex::new(restore(&c)?));
-    let server =
-        Arc::new(Server::http(env_or("WOW_BIND", "0.0.0.0:8765")).map_err(|e| e.to_string())?);
-    eprintln!("WoW Auction Monitor listening on {}", server.server_addr());
+fn start_workers(market: &Arc<markets::Market>) {
+    let c = &market.config;
+    let state = &market.state;
     if c.blizzard_enabled {
         let c = c.clone();
         let state = state.clone();
@@ -646,13 +640,32 @@ pub fn run() -> Result<()> {
             thread::sleep(Duration::from_secs(delay))
         });
     }
-    let published = dashboard::Published::new(None);
+    let market = market.clone();
+    thread::spawn(move || dashboard::run(&market.config, &market.state, &market.published));
+}
+
+pub fn run() -> Result<()> {
+    let primary = config()?;
+    fs::create_dir_all(&primary.dir).map_err(|e| e.to_string())?;
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(primary.dir.join("dashboard.lock"))
+        .map_err(|e| e.to_string())?;
+    fs4::FileExt::try_lock_exclusive(&lock).map_err(|e| format!("data directory lock: {e}"))?;
+    let markets = markets::Registry::open(primary)?;
+    let server = Server::http(env_or("WOW_BIND", "0.0.0.0:8765")).map_err(|e| e.to_string())?;
+    eprintln!("WoW Auction Monitor listening on {}", server.server_addr());
+    for market in &markets.entries {
+        start_workers(market);
+    }
     thread::scope(|scope| {
-        scope.spawn(|| dashboard::run(&c, &state, &published));
         for _ in 0..4 {
             scope.spawn(|| {
                 for req in server.incoming_requests() {
-                    handle(req, &c, &state, &published)
+                    markets.serve(req);
                 }
             });
         }
