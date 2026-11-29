@@ -9,6 +9,51 @@ function itemLink(id, name) {
   return '<a class="item-link" href="' + esc(itemHref(id)) + '">' + esc(name) + '</a>';
 }
 
+function itemBankroll(id) {
+  const gold = saved.itemBudgets?.[id];
+  return gold == null ? null : AuctionMath.scalar.gold_to_copper(Number(gold));
+}
+function saveItemBudget(id, input) {
+  input.setCustomValidity("");
+  if (input.value !== "" && !Number.isSafeInteger(AuctionMath.scalar.gold_to_copper(input.valueAsNumber)))
+    input.setCustomValidity("Enter an amount within the supported copper range.");
+  if (!input.reportValidity()) return false;
+  if (input.value === "") {
+    if (saved.itemBudgets) delete saved.itemBudgets[id];
+  } else {
+    (saved.itemBudgets ??= {})[id] = input.value;
+  }
+  return true;
+}
+function itemBudgetForm(item) {
+  return `<form class="route-fields" data-item-budget="${item.id}">
+    <label>Available gold<input id="item-budget" type="number" min="0" step="0.0001"
+      placeholder="Unlimited" value="${esc(saved.itemBudgets?.[item.id] ?? "")}" aria-describedby="budget-note"></label>
+    <button type="submit">Apply budget</button>
+    <span class="hint" id="budget-note">Applies to this item’s optimal orders. Leave blank for unlimited gold.</span>
+  </form>`;
+}
+function itemRoutePreferences() {
+  return saved[routePage.from === "professions" ? "professions" : "opportunities"] || {calc:{}};
+}
+function itemRoutesPanel(item) {
+  if (!item.routes.length) return "";
+  const hasCrafts = item.routes.some(isCraft);
+  const budget = itemBankroll(item.id);
+  const p = itemRoutePreferences();
+  const body = item.routes.map(route => {
+    const link = `<a href="${esc(routeHref(item,route,routePage.from))}">${esc(routeLabel(route)+" · "+route.name)}</a>`;
+    const order = orderEstimate(item,route,calc(item,route,p),budget);
+    const metrics = hasCrafts ? `<td>${isCraft(route) ? orderStatus(order) : "—"}</td>
+      <td>${money(order?.profit)}</td><td>${hourly(order?.hourlyMean)}</td>` : "";
+    return `<tr><td>${link}</td>${metrics}</tr>`;
+  }).join("");
+  return `<section class="route-panel"><h2>Routes</h2>${hasCrafts ? itemBudgetForm(item) : ""}
+    <div class="item-table-scroll"><table><thead><tr><th>Route</th>
+    ${hasCrafts ? "<th>Optimal order</th><th>Expected order profit</th><th>Mean gold/hour</th>" : ""}
+    </tr></thead><tbody>${body}</tbody></table></div></section>`;
+}
+
 function weekCalendar(item) {
   const cells = {...report.empty_calendar, ...item.calendar};
   const head = weekdays.map(day => '<th scope="col">' + day.slice(0,3) + '</th>').join("");
@@ -64,7 +109,6 @@ function renderItemPage() {
   const fact = (label,value) => '<div><dt>'+label+'</dt><dd>'+value+'</dd></div>';
   const book = item.listing_snapshot, detail = item.listing_detail;
   const inspectingAsk = document.activeElement?.matches(".sd-control input");
-  const links = item.routes.map(r => '<li><a href="'+esc(routeHref(item,r,"market"))+'">'+esc(routeLabel(r)+" · "+r.name)+'</a></li>').join("");
   let trend = "";
   if (item.charts?.daily) {
     const key = "item-detail/" + item.id;
@@ -77,7 +121,7 @@ function renderItemPage() {
     fact("Unit-weighted mean ask",money(detail?.mean))+fact("Auction listings",observedNumber(detail?.count))+fact("Listed units",observedNumber(book?.available))+'</dl>'+
     '<p class="hint">'+esc(priceObservation(item))+(item.estimate_at ? ' · '+esc(timestamp(item.estimate_at)) : '')+'</p>'+
     (item.vendor_buy != null || item.vendor_sell != null ? '<p>Vendor purchase · '+money(item.vendor_buy)+' &nbsp; Vendor payout · '+money(item.vendor_sell)+'</p>' : '') +
-    marketSimulationButton(item,0)+supplyDemandPanel(item)+listingPanel(item)+weekCalendar(item)+trend+(links ? '<section class="route-panel"><h2>Routes</h2><ul>'+links+'</ul></section>' : '')+'</div>';
+    marketSimulationButton(item,0)+itemRoutesPanel(item)+supplyDemandPanel(item)+listingPanel(item)+weekCalendar(item)+trend+'</div>';
   bindSupplyDemand(page,item);
   if (inspectingAsk) page.querySelector(".sd-control input")?.focus({preventScroll:true});
 }

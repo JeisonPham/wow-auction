@@ -611,6 +611,7 @@ main {
 .cost-track { height:5px; margin:5px 0; background:var(--line); border-radius:4px; overflow:hidden; }
 .cost-track i { display:block; height:100%; background:var(--gold); }
 .route-fields { align-items:end; }
+form[data-item-budget] { margin-bottom: 1rem; }
 .route-fields input[type=number] { width:8rem; }
 .route-fields label:has([type=checkbox]) { display:inline-flex; align-items:center; min-height:40px; }
 .material-heading { margin:22px 0 12px; justify-content:space-between; }

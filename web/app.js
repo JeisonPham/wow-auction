@@ -137,6 +137,7 @@ function setup() {
   }
   const v = view(),
     p = prefs();
+  $("overview-budget").hidden = !!routePage || v === "market";
   document.querySelector("h1").textContent = titles[v];
   document.querySelectorAll("nav a").forEach((a) => {
     if (a.hash === "#" + v) a.setAttribute("aria-current", "page");
@@ -403,8 +404,14 @@ function render(preserveDraft = false) {
   $("notice").textContent = notice;
   rows = [];
   if (routePage) {
+    const budgetInput = document.activeElement?.id === "item-budget" ? document.activeElement : null;
+    const budgetDraft = preserveDraft && budgetInput ? budgetInput.value : null;
     if (routePage.detail) renderItemPage();
     else renderRoutePage(preserveDraft);
+    if (budgetDraft != null && $("item-budget")) {
+      $("item-budget").value = budgetDraft;
+      $("item-budget").focus({preventScroll:true});
+    }
     save();
     return;
   }
@@ -448,7 +455,7 @@ function render(preserveDraft = false) {
           (r.required_character_level != null &&
             r.required_character_level <= Number(p.level)))
       ) {
-        rows.push({ i, r, order:orderEstimate(i,r,calc(i,r,p)), key: i.id + "-" + index });
+        rows.push({ i, r, order:orderEstimate(i,r,calc(i,r,p),null), key: i.id + "-" + index });
       }
     }
   }
@@ -749,7 +756,8 @@ function openSimulation(name, model, shortages, at, preserveDraft = false) {
   $("sim-limit-label").hidden = $("sim-limit").disabled = !model.optimize;
   $("sim-budget-label").hidden = $("sim-budget").disabled = !model.optimize;
   $("sim-limit").value = saved.optimizer?.limit ?? 100;
-  $("sim-budget").value = saved.optimizer?.budget ?? "";
+  $("sim-budget").setCustomValidity("");
+  $("sim-budget").value = model.optimize ? saved.itemBudgets?.[model.itemId] ?? "" : "";
   $("sim-form").querySelector("button").textContent = model.optimize ? "Find best quantity" : "Run simulation";
   $("sim-target-label").hidden = $("sim-target").disabled = !model.order || !!model.optimize;
   $("sim-stock-spread-label").hidden = $("sim-stock-spread").disabled = !model.order;
@@ -953,7 +961,7 @@ $("simulation").onclose = () => {
   if (report && view() !== "market") render(true);
   if (report) { warmCustomRoutes(); warmTrials(); }
 };
-$("sim-form").oninput = () => { displayedTrial = null; clearSimulation(); };
+$("sim-form").oninput = () => { $("sim-budget").setCustomValidity(""); displayedTrial = null; clearSimulation(); };
 $("sim-form").onsubmit = async (event) => {
   event.preventDefault();
   if (!$("sim-form").reportValidity() || !simulationModel) return;
@@ -987,13 +995,9 @@ $("sim-form").onsubmit = async (event) => {
   saved.simulation = { ...saved.simulation, volatility, trials };
   if (model.optimize) {
     model.limit = $("sim-limit").valueAsNumber;
-    const budget = $("sim-budget");
-    model.bankroll = budget.value === "" ? null : AuctionMath.scalar.gold_to_copper(budget.valueAsNumber);
-    if (model.bankroll != null && !Number.isSafeInteger(model.bankroll)) {
-      $("sim-status").textContent = "Gold budget exceeds the supported range.";
-      return;
-    }
-    saved.optimizer = {limit: model.limit, budget: budget.value};
+    if (!saveItemBudget(model.itemId,$("sim-budget"))) return;
+    model.bankroll = itemBankroll(model.itemId);
+    saved.optimizer = {limit: model.limit};
   } else if (model.order) {
     model.target = $("sim-target").valueAsNumber;
     (saved.orderTargets ??= {})[model.yield.key] = model.target;
@@ -1177,7 +1181,7 @@ function steps(r) {
 }
 function instructions(i, r, c) {
   const b = summary(i, r, c);
-  const order = orderEstimate(i,r,c);
+  const order = orderEstimate(i,r,c,routePage ? itemBankroll(i.id) : null);
   return [
     "## " + i.name + " — " + r.name,
     routeLabel(r),
@@ -1321,6 +1325,18 @@ function shoppingPanel(r, c, input) {
 }
 const main = document.querySelector("main");
 bindHourlyCharts(main);
+main.addEventListener("input", event => {
+  if (event.target.id === "item-budget") event.target.setCustomValidity("");
+});
+main.addEventListener("submit", event => {
+  const form = event.target;
+  if (!form.hasAttribute("data-item-budget")) return;
+  event.preventDefault();
+  if (!saveItemBudget(form.dataset.itemBudget,$("item-budget"))) return;
+  warmTrials();
+  render();
+  $("item-budget")?.focus({preventScroll:true});
+});
 main.onclick = async (e) => {
   const btn = e.target.closest("button");
   if (!btn) {
@@ -1354,7 +1370,7 @@ main.onclick = async (e) => {
   } else if (btn.hasAttribute("data-sim-order") || btn.hasAttribute("data-optimize")) {
     const { i, r } = rows[Number(btn.closest(".route").dataset.idx)];
     const c = calc(i,r);
-    const model = btn.hasAttribute("data-optimize") ? optimizerModel(i,r,c) : craftOrderModel(i,r,c);
+    const model = btn.hasAttribute("data-optimize") ? optimizerModel(i,r,c,itemBankroll(i.id)) : craftOrderModel(i,r,c);
     openSimulation(i.name, model, [], report.generated_at);
   } else if (btn.hasAttribute("data-sim-craft")) {
     const el = btn.closest(".route");

@@ -138,7 +138,7 @@ function fullRoute(item, r) {
   const c = calc(item, r),
     b = summary(item, r, c);
   const materials = routeMaterials(item, r, c.batch);
-  const order = orderEstimate(item,r,c);
+  const order = orderEstimate(item,r,c,itemBankroll(item.id));
   const history = historyForMaterials(materials, r);
   prepareTiming(history, materials, routeFloor(r), !(r.hourly_profile && c.batch === 1 && !r.percentileMode && !r.shopping && !c.mail));
   const daily = prefs().chartPeriod === "daily";
@@ -158,7 +158,7 @@ function fullRoute(item, r) {
     history,
     html: `<div class="route route-report" data-idx="0" data-route="0">
     <p class="route-subtitle">${esc([routeLabel(r), r.name !== item.name ? r.name : "", r.profession].filter(Boolean).join(" · "))}</p>
-    ${isCraft(r) ? `<dl class="route-metrics">
+    ${isCraft(r) ? `${itemBudgetForm(item)}<dl class="route-metrics">
       ${metric("Optimal order",orderStatus(order))}${metric("Expected order profit",money(order?.profit))}
       ${metric("Mean gold/hour",hourly(order?.hourlyMean))}${metric("Gold/hour standard deviation",hourly(order?.hourlyStd))}
     </dl><p class="hint">${order?.error ? esc(order.error) : "The hourly estimate uses one optimal order at the recorded supply and budget. Orders shorter than an hour count once. Longer orders include their full cycle time."}</p>` : ""}

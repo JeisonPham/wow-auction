@@ -34,36 +34,39 @@ function publishedTrial(model, trials, volatility, snapshot = report, book = lis
     model.yield.returnStack == null && model.bankroll == null && model.proceeds === route.proceeds
     ? publishedResult(route.trials.batch,snapshot) : null;
 }
-function publishedOptimal(item, route, c, snapshot = report) {
+function publishedOptimal(item, route, c, bankroll, snapshot = report) {
   const d = snapshot?.simulation_defaults;
   if (!route.trials || !defaultTrials(snapshot,saved.simulation?.trials ?? 5000,saved.simulation?.volatility ?? 10) ||
-      c.mail || saved.optimizer?.budget || (saved.optimizer?.limit ?? 100) !== d.limit ||
+      c.mail || bankroll != null || (saved.optimizer?.limit ?? 100) !== d.limit ||
       (saved.simulation?.stockSpread ?? 10) !== d.stockSpread) return null;
   const range = saved.yieldRanges?.["recipe/" + (route.recipe_id || item.id)];
   return !range || sameYield(range,route) ? publishedResult(route.trials.optimal,snapshot) : null;
 }
-function orderViewKey(item, route, c) {
+function orderViewKey(item, route, c, bankroll) {
   return JSON.stringify([routeKey(item,route), c.mail && [c.stack,c.post,c.back,c.returns],
     saved.yieldRanges?.["recipe/" + (route.recipe_id || item.id)], saved.optimizer?.limit ?? 100,
-    saved.optimizer?.budget || "", saved.simulation?.trials ?? 5000, saved.simulation?.volatility ?? 10,
+    bankroll, saved.simulation?.trials ?? 5000, saved.simulation?.volatility ?? 10,
     saved.simulation?.stockSpread ?? 10]);
 }
-function orderEstimate(item, route, c) {
+function orderEstimate(item, route, c, bankroll) {
   if (!isCraft(route)) return null;
-  return publishedOptimal(item,route,c) || optimalOrders.get(orderViewKey(item,route,c)) ||
+  return publishedOptimal(item,route,c,bankroll) || optimalOrders.get(orderViewKey(item,route,c,bankroll)) ||
     (typeof Worker === "undefined" ? {error:"Simulation worker unavailable"} : null);
 }
 function storeOrder(key, value) {
   if (!key || optimalOrders.get(key) === value) return;
   optimalOrders.set(key,value);
-  if (orderRenderTimer || view() === "market" || $("simulation").open) return;
+  if (orderRenderTimer || (!routePage && view() === "market") || $("simulation").open) return;
   if (routePage) {
     const row = rows[0];
-    if (!row?.r || orderViewKey(row.i,row.r,calc(row.i,row.r)) !== key) return;
+    if (!row) return;
+    const routes = routePage.detail ? row.i.routes : [row.r];
+    const p = routePage.detail ? itemRoutePreferences() : prefs();
+    if (!routes.some(r => r && orderViewKey(row.i,r,calc(row.i,r,p),itemBankroll(row.i.id)) === key)) return;
   }
   orderRenderTimer = setTimeout(() => {
     orderRenderTimer = null;
-    if (report && view() !== "market" && !$("simulation").open) render(true);
+    if (report && (routePage || view() !== "market") && !$("simulation").open) render(true);
   }, 300);
 }
 // A listing snapshot is immutable. Compare each book once and share a small key
@@ -110,10 +113,8 @@ function savedModel(base, book = listingBook, show = false) {
   if (m.yield) m.yield = {...m.yield,...saved.yieldRanges?.[m.yield.key]};
   if (m.order) {
     m.stockSpread = saved.simulation?.stockSpread ?? 10;
-    if (m.optimize) {
-      m.limit = saved.optimizer?.limit ?? 100;
-      m.bankroll = saved.optimizer?.budget ? AuctionMath.scalar.gold_to_copper(Number(saved.optimizer.budget)) : null;
-    } else m.target = saved.orderTargets?.[m.yield.key] ?? m.target;
+    if (m.optimize) m.limit = saved.optimizer?.limit ?? 100;
+    else m.target = saved.orderTargets?.[m.yield.key] ?? m.target;
     m.lines = resolveOrderListings(m,show,book);
   } else if (m.proceeds != null && saved.simulation?.gold) {
     m.bankroll = AuctionMath.scalar.gold_to_copper(Number(saved.simulation.gold));
@@ -121,15 +122,18 @@ function savedModel(base, book = listingBook, show = false) {
   return m;
 }
 function trialSettingsKey() {
-  return JSON.stringify([saved.simulation,saved.optimizer,saved.yieldRanges,saved.orderTargets,saved.batchSize,
+  return JSON.stringify([saved.simulation,saved.optimizer?.limit,saved.itemBudgets,saved.yieldRanges,saved.orderTargets,saved.batchSize,
     ...[saved.opportunities,saved.professions].map(p => [p?.pricing || "forecast",p?.floor || "0",p?.calc || {}])]);
 }
 function needsCustomTrials(snapshot) {
+  return Object.keys(saved.itemBudgets || {}).length > 0 || needsSharedTrials(snapshot);
+}
+function needsSharedTrials(snapshot) {
   const d = snapshot.simulation_defaults;
   if (!d) return true;
   if (!defaultTrials(snapshot,saved.simulation?.trials ?? 5000,saved.simulation?.volatility ?? 10) ||
       (saved.simulation?.stockSpread ?? 10) !== d.stockSpread || saved.simulation?.gold ||
-      (saved.optimizer?.limit ?? 100) !== d.limit || saved.optimizer?.budget || saved.batchSize !== 1 ||
+      (saved.optimizer?.limit ?? 100) !== d.limit || saved.batchSize !== 1 ||
       [saved.opportunities,saved.professions].some(p => ["listings","percentile"].includes(p?.pricing) ||
         Object.values(p?.calc || {}).some(c => c?.mail || (validBatch(c?.batch) && c.batch !== 1)))) return true;
   if (!Object.keys(saved.yieldRanges || {}).length && !Object.keys(saved.orderTargets || {}).length) return false;
@@ -155,19 +159,30 @@ function* trialModels(snapshot, book, engine, orders, forecasts, reuse) {
     const prefs = p || {calc:{}};
     views.set(JSON.stringify([prefs.pricing || "forecast",prefs.floor || "0",prefs.calc]),prefs);
   }
-  for (const item of prioritizedItems(snapshot,book)) {
-    if (item.estimate > 0) yield unitModel(item);
+  const shared = needsSharedTrials(snapshot);
+  // A personal budget alone only requires optimizers for items with a budget.
+  const budgetIds = new Set([routePage?.item, ...Object.keys(saved.itemBudgets || {}).map(Number)]);
+  const items = shared ? prioritizedItems(snapshot,book) : Array.from(budgetIds,id => book.get(id));
+  for (const item of items) {
+    if (!item) continue;
+    const bankroll = itemBankroll(item.id);
+    if (!shared && bankroll == null) continue;
+    const budgets = shared && bankroll != null ? [null,bankroll] : [bankroll];
+    if (shared && item.estimate > 0) yield unitModel(item);
     for (const base of item.routes) {
-      if ((saved.simulation?.volatility ?? 10) !== 10 || saved.yieldRanges?.["recipe/" + (base.recipe_id || item.id)]) {
+      if (shared && ((saved.simulation?.volatility ?? 10) !== 10 || saved.yieldRanges?.["recipe/" + (base.recipe_id || item.id)])) {
         forecastRoute(item,base,forecasts,reuse);
         yield null; // Even a long sequence of screening-only routes must yield the main thread.
       }
       if (!isCraft(base)) continue;
       for (const p of views.values()) {
         const c = calc(item,base,p);
-        const key = orderViewKey(item,base,c);
-        if (!publishedOptimal(item,base,c,snapshot) && !orders.has(key))
-          yield {...optimizerModel(item,base,c,book),summaryKey:key};
+        for (const budget of budgets) {
+          const key = orderViewKey(item,base,c,budget);
+          if (!publishedOptimal(item,base,c,budget,snapshot) && !orders.has(key))
+            yield {...optimizerModel(item,base,c,budget,book),summaryKey:key};
+        }
+        if (!shared) continue;
         yield craftOrderModel(item,base,c,book);
         let raw = base;
         if (["listings","percentile"].includes(p.pricing)) {
@@ -308,7 +323,7 @@ function warmTrials() {
     job.done.then(completed => {
       if (activeWarmup !== job) return;
       activeWarmup = null;
-      if (completed && view() !== "market" && !$("simulation").open) render(true);
+      if (completed && (routePage || view() !== "market") && !$("simulation").open) render(true);
     },error => {
       if (activeWarmup === job) activeWarmup = null;
       $("connection").textContent = "Simulation preparation failed. " + error.message;
@@ -362,7 +377,7 @@ function refreshOpenSimulation() {
   const route = pricedRoute(item,base);
   const c = calc(item,route);
   if (old.order) {
-    const model = old.optimize ? optimizerModel(item,route,c) : craftOrderModel(item,route,c);
+    const model = old.optimize ? optimizerModel(item,route,c,itemBankroll(item.id)) : craftOrderModel(item,route,c);
     openSimulation(item.name,model,[],report.generated_at,true);
   } else {
     const raw = route.forecast ? base : route;

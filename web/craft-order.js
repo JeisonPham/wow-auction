@@ -25,8 +25,8 @@ function craftOrderModel(item, route, settings, book = listingBook) {
 }
 
 // The optimizer always uses market books, independently of the batch preview's price basis.
-function optimizerModel(item, route, settings, book = listingBook) {
-  return {...craftOrderModel(item,route,settings,book),optimize:true};
+function optimizerModel(item, route, settings, bankroll, book = listingBook) {
+  return {...craftOrderModel(item,route,settings,book),optimize:true,bankroll};
 }
 
 function orderInputTable(lines) {

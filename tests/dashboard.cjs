@@ -221,6 +221,7 @@ w.Worker = class {
 const dashboardScripts = ["web/calculations.js", "web/shopping.js", "web/history.js", "web/supply-demand.js", "web/item.js", "web/route.js", "web/craft-order.js", "web/warm.js", "web/app.js"]
     .map((file) => fs.readFileSync(file, "utf8"))
     .join("\n");
+w.sessionStorage.wam = JSON.stringify({optimizer:{budget:"0"}}); // Older versions used a market-wide cap.
 w.eval(dashboardScripts);
 // jsdom does not load a second document when following a link.
 function visit(href) {
@@ -285,6 +286,50 @@ async function runSimulation() {
   await wait();
   assert.match(d.querySelector("#sim-status").textContent, /5,000 trials completed/);
   assert.equal(d.querySelector("#sim-result").innerHTML, baseline, "an identical new snapshot reproduces the estimate");
+  dialog.close();
+  visit("/#opportunities");
+  function overviewRows() {
+    return [...d.querySelectorAll("#body > tr")].map(row => row.textContent);
+  }
+  const uncappedRows = overviewRows();
+  assert.match(uncappedRows.find(row => row.includes("Buckle")), /2 crafts/);
+  const jobsBeforeBudget = workerJobs;
+  visit("/item?item=2000&from=opportunities");
+  const budget = () => d.querySelector("#item-budget");
+  const applyBudget = value => {
+    budget().value = value;
+    budget().form.querySelector("button").click();
+  };
+  async function expectCrafts(count) {
+    const expected = count + (count === 1 ? " craft" : " crafts");
+    for (let i=0;i<600 && d.querySelector(".item-report .route-panel tbody tr")?.cells[1]?.textContent !== expected;i++) await wait();
+    assert.equal(d.querySelector(".item-report .route-panel tbody tr").cells[1].textContent,expected);
+  }
+  assert.equal(budget().value,"");
+  applyBudget("0");
+  await expectCrafts(0);
+  assert.equal(workerJobs,jobsBeforeBudget+1,"a personal budget only warms that item's optimizer");
+  d.querySelector(".item-report .route-panel a").click();
+  assert.equal(budget().value,"0");
+  assert.match(d.querySelector(".route-metrics").textContent,/Optimal order0 craftsExpected order profit0c/);
+  d.querySelector("[data-optimize]").click();
+  assert.equal(d.querySelector("#sim-budget").value,"0");
+  assert.match(d.querySelector("#sim-result").textContent,/Crafts0Expected net profit0c/);
+  dialog.close();
+  visit("/#opportunities");
+  assert.deepEqual(overviewRows(),uncappedRows,"personal budgets leave overview quantities, returns and ranking intact");
+  visit("/item?item=2006");
+  assert.equal(budget().value,"","another item starts unlimited");
+  visit("/item?item=2000");
+  applyBudget("0.0006"); // Three ore at two copper each buys one craft.
+  await expectCrafts(1);
+  await refreshAndWait();
+  await expectCrafts(1);
+  applyBudget("");
+  await expectCrafts(2);
+  assert.equal(workerJobs,jobsBeforeBudget+2,"clearing a budget reuses the published unlimited result");
+  visit("/#market");
+  d.querySelector("[data-sim-item]").click();
   d.querySelector("#sim-volatility").value = 0;
   assert.match(await runSimulation(), /Median unit price7c/);
   d.querySelector("#sim-close").click();
@@ -459,6 +504,16 @@ async function runSimulation() {
   assert.match(d.querySelector("#sim-result").textContent, /Chance of filling within budget100.0%/);
   assert.match(d.querySelector("#sim-status").textContent, /5,000 trials completed/);
   dialog.close();
+  assert.equal(d.querySelector("#item-budget").value,"0.0040","the optimizer saves this item's budget on the route");
+  // Custom postage and price settings also produce separate capped and uncapped worker results.
+  const personalizedRoute = w.location.href;
+  visit(d.querySelector("#routeBack").href);
+  const overviewOrder = () => d.querySelector("#body>tr").cells[column("Optimal order")].textContent;
+  for (let i=0;i<600 && overviewOrder() === "Simulating…";i++) await wait();
+  assert.equal(overviewOrder(),"2 crafts");
+  visit(personalizedRoute);
+  for (let i=0;i<600 && !estimate().includes("Optimal order1 craft");i++) await wait();
+  assert.match(estimate(),/Optimal order1 craftExpected order profit/);
   d.querySelector("[data-sim-order]").click();
   dialog.close();
   orderBook = {1001: null};
