@@ -126,14 +126,18 @@ class ScannerTests(unittest.TestCase):
                 estimate_at=now,
                 expires_at=now + 60,
                 upload_revision=b["revision"],
+                sale_hour=now//3600, sale_prices={"1001":4.75},
             )
             write_queue(game, q, b)
             queue = addon_path(game) / "Queue.lua"
             before = queue.read_bytes()
+            self.assertIn(b"salePrices={[1001]=4.75}", before)
             install(game)
             self.assertEqual(queue.read_bytes(), before)
             for patch in (
                 dict(items=[1, 1]),
+                dict(sale_prices={"1]":100}),
+                dict(sale_prices={"1001":float("nan")}),
                 dict(expires_at=now - 1),
                 dict(upload_revision=0),
                 dict(market="Other"),
@@ -175,7 +179,8 @@ class ScannerTests(unittest.TestCase):
                 self.assertIn(scope,uploaded)
                 now=int(time.time())
                 return dict(region=scope[0], market=scope[1], upload_revision=revisions[scope],
-                            items=[13 if scope[0]=="Forever-US" else 79], estimate_at=now, expires_at=now+60)
+                            items=[13 if scope[0]=="Forever-US" else 79], estimate_at=now, expires_at=now+60,
+                            sale_hour=now//3600, sale_prices={"1":11.5 if scope[0]=="Forever-US" else 70})
             def save_one_market(_):
                 if len(receipts) == 2 and "totalBuyout=79" in path.read_text():
                     stamp = max(f[1] for f in fingerprint(game)) + 2_000_000
@@ -193,6 +198,7 @@ class ScannerTests(unittest.TestCase):
             self.assertFalse(eu.get("estimate_prices"))
             q=named_table((addon_path(game)/"Queue.lua").read_text(),"WowAuctionSyncQueues")
             self.assertEqual([q[r+"/PvP-Horde"]["items"][1] for r in ("Forever-US","Forever-EU")],[13,79])
+            self.assertEqual([q[r+"/PvP-Horde"]["salePrices"][1] for r in ("Forever-US","Forever-EU")],[11.5,70])
 
     def test_desktop_only_host_uses_matching_prices(self):
         import gzip

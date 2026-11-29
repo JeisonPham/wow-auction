@@ -25,6 +25,26 @@ assert.equal(
   30000,
 );
 assert.equal(normal.profitChance, null);
+assert.equal(normal.repeatGoldPerHour, null);
+// Rebuilding the automatic estimate uses the same draws even when a quote changes.
+const fs = require("node:fs"), vm = require("node:vm");
+let workerResult;
+const worker = {
+  AuctionMath:engine, importScripts() {}, self:{postMessage: message => { workerResult = message; }},
+  crypto:{getRandomValues: a => { a[0] = 987; return a; }},
+};
+vm.runInNewContext(fs.readFileSync("web/price-simulation.js","utf8"),worker);
+const sample = (model, resample = false) => {
+  worker.self.onmessage({data:{model, volatility:10, trials:512, resample}});
+  assert.ok(!workerResult.error);
+  return workerResult.result;
+};
+const item = {...unit,itemId:123};
+const automatic = sample(item);
+assert.deepEqual(automatic, context.simulatePrices(item,512,10,123));
+assert.deepEqual(sample(item,true), context.simulatePrices(item,512,10,987));
+assert.deepEqual(sample(item), automatic);
+assert.equal(sample({...item,lines:[{...item.lines[0],unit_cost:200}]}).average, 2 * automatic.average);
 const wide = simulate(unit, 100);
 assert.ok(wide.low >= 0 && wide.high > 400);
 assert.ok(Math.abs(wide.average - 128.76) < 1.5);
@@ -98,6 +118,17 @@ const fixedFour = context.simulatePrices(
 assert.equal(fixedFour.average, 3080);
 assert.equal(fixedFour.profit.mean, 920);
 assert.ok(Math.abs(fixedFour.goldPerHour - 6.624) < 1e-10);
+assert.ok(Math.abs(fixedFour.repeatGoldPerHour - 6.624) < 1e-10);
+const cooldown = {
+  batch:1, proceeds:100, lines:[{source:"vendor",cost:17}],
+  yield:{min:1, max:1, base:1, timing:{elapsed_seconds:5,repeat_seconds:60}},
+};
+const ready = simulate(cooldown,0);
+assert.equal(ready.repeatGoldPerHour,0.498);
+assert.ok(Math.abs(ready.goldPerHour - 5.976) < 1e-10);
+assert.equal(ready.repeatRateRange.p5,ready.repeatRateRange.p95);
+assert.equal(simulate({...cooldown,batch:4,proceeds:400},0).repeatGoldPerHour,ready.repeatGoldPerHour);
+assert.ok(simulate({...cooldown,proceeds:0},0).repeatGoldPerHour < 0);
 const deBatch = {
   ...dynamite,
   batch: 2,
@@ -123,6 +154,13 @@ const possible = [1,2,3].flatMap(a => [1,2,3].map(b => {
 }));
 assert.ok(Math.abs(deResult.profit.mean - possible.reduce((v,x)=>v+x.profit,0)/9) < 0.05);
 assert.ok(Math.abs(deResult.goldPerHour - possible.reduce((v,x)=>v+x.rate,0)/9) < 0.001);
+// Each cast earns 5c on average and occupies 10, 10 or 12 seconds until the next cast.
+assert.ok(Math.abs(deResult.repeatGoldPerHour - 5 * 0.36 / (32/3)) < 0.001);
+assert.ok(deResult.repeatRateRange.p5 < deResult.repeatGoldPerHour && deResult.repeatRateRange.p95 > deResult.repeatGoldPerHour);
+const deForecast = engine.call("forecast",deBatch,30000,0,123);
+assert.equal(deResult.repeatGoldPerHour,deForecast.repeatGoldPerHour);
+assert.ok(Math.abs(deForecast.meanTiming.repeat_seconds - 32/3) < 0.02);
+assert.ok(Math.abs(deForecast.meanTiming.elapsed_seconds - 9) < 0.04);
 console.log(
   "Independent batch output rolls, profit range, postage and disenchant timing passed.",
 );

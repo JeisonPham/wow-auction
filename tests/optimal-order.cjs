@@ -85,3 +85,44 @@ const tightBudget = {limit:15,bankroll:100,lines:[{id:1,quantity:1,lots:[[1,10,3
   yield:{min:1,max:1,netPerUnit:20}};
 assert.equal(optimize(tightBudget).casts,10);
 assert.equal(optimize(tightBudget,20).casts,9); // Price uncertainty alone changes the decision.
+
+// A 36-second cast earning 10g looks like 1,000 g/h if stock is unlimited.
+const oneCraft = {limit:100, yield:{base:1,min:1,max:1,netPerUnit:100010,
+  timing:{elapsed_seconds:36,repeat_seconds:36}}, lines:[{quantity:1,lots:[[1,10,1]]}]};
+const single = optimize(oneCraft);
+assert.deepEqual([single.casts,single.profit,single.hourlyMean,single.hourlyStd],[1,100000,10,0]);
+const expensiveTail = optimize({...oneCraft,lines:[{quantity:1,lots:[[1,10,1],[1,200000,99]]}]});
+assert.deepEqual([expensiveTail.observedCap,expensiveTail.casts,expensiveTail.hourlyMean],[100,1,10]);
+assert.equal(optimize({...oneCraft,bankroll:5},90).casts,0);
+const thin = optimize({...oneCraft,stockSpread:100});
+const p = thin.fillPercent / 100;
+assert.equal(thin.casts,1);
+assert.ok(p>0 && p<1);
+assert.ok(Math.abs(thin.hourlyMean - 10*p)<1e-9);
+assert.ok(Math.abs(thin.hourlyStd - 10*Math.sqrt(p*(1-p)))<1e-9);
+assert.ok(Math.abs(thin.profitStd / 10000 - thin.hourlyStd)<1e-9);
+const slow = optimize({...oneCraft,yield:{...oneCraft.yield,timing:{elapsed_seconds:36,repeat_seconds:7200}}});
+assert.equal(slow.hourlyMean,5);
+assert.equal(optimize({...oneCraft,yield:{...oneCraft.yield,timing:{elapsed_seconds:0,repeat_seconds:0}}}).hourlyMean,10);
+assert.equal(best.hourlyMean,null);
+assert.equal(zero.hourlyMean,0);
+assert.equal(zero.hourlyStd,0);
+
+// A live output listing spike cannot change the order distribution at a fixed historical price.
+const saleOrder = {limit:1, lines:[], yield:{...oneCraft.yield,marketSale:true,refreshSale:true,
+  saleItems:[{id:9,quantity:1,unit_cost:200000}]}};
+const baseline = optimize(saleOrder);
+assert.deepEqual([baseline.profit,baseline.hourlyMean,baseline.hourlyStd],[161500,16.15,0]);
+const simulated = optimize(saleOrder,10);
+assert.ok(simulated.hourlyStd>0);
+const withListing = (unit_cost,ask=10000000) => ({...saleOrder,yield:{...saleOrder.yield,
+  saleItems:[{id:9,quantity:1,unit_cost,lots:[[1,ask,100]]}]}});
+assert.deepEqual(optimize(withListing(200000,100000),10),simulated);
+assert.deepEqual(optimize(withListing(200000,10000000),10),simulated);
+assert.throws(()=>optimize(withListing(null)),/three completed hourly observations/);
+// Variable final disenchant time changes hourly return even when sale and reagent prices are fixed.
+const de = optimize({...oneCraft,yield:{base:1,min:1,max:2,netPerUnit:100000,
+  timing:{elapsed_seconds:3600,repeat_seconds:5400,cooldown_span:5400,end_de_seconds:3600}}});
+assert.equal(de.casts,1);
+assert.ok(de.hourlyMean>8 && de.hourlyMean<8.6 && de.hourlyStd>1.5 && de.hourlyStd<1.8);
+console.log("Optimal-order return respects observed stock, price tiers, budget, cooldowns and skipped trials. Mean and population SD verified.");

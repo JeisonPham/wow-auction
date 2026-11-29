@@ -112,9 +112,9 @@ struct State {
     epoch: u128,
 }
 impl State {
-    fn refresh(&mut self, c: &Config, t: u64) {
+    fn refresh(&mut self, c: &Config, t: u64) -> Result<()> {
         if !self.views.is_empty() && t < self.next {
-            return;
+            return Ok(());
         }
         let mut prices =
             self.prior_upload_prices
@@ -126,6 +126,8 @@ impl State {
         if let Some(empty) = depth::Depth::for_item(0, &checks, &self.blizzard, t, c.age) {
             self.depths.insert(0, empty);
         }
+        let hour = t / 3600;
+        let sales = history::sale_averages(c, hour)?;
         let mut r = planner::market_report_with_prices(
             &c.region,
             &c.market,
@@ -133,6 +135,7 @@ impl State {
             &self.feed,
             &self.broker,
             &prices,
+            &sales,
             c.age,
             t,
             |id| {
@@ -165,7 +168,11 @@ impl State {
         r["uploaded_at"] = json!(self.uploaded_at);
         r["tsm"]["error"] = json!(self.error);
         let status = json!({"responsive":true,"region":c.region,"market":c.market,"upload_revision":r["upload_revision"],"generated_at":t,"tsm":r["tsm"],"booty_bay_broker":r["booty_bay_broker"],"blizzard":r["blizzard"],"uploaded_at":self.uploaded_at,"public_enabled":c.public,"public_checked_at":self.checked});
-        let queue = json!({"region":c.region,"market":c.market,"items":r["scan_queue"],"estimate_at":r["queue_estimate_at"],"expires_at":r["queue_estimate_at"].as_u64().filter(|n|*n>0).map_or(0,|n|n+c.age),"upload_revision":r["upload_revision"]});
+        let sale_prices: std::collections::BTreeMap<_, _> = sales
+            .iter()
+            .map(|(id, &(p, n, _))| (id, p as f64 / n as f64))
+            .collect();
+        let queue = json!({"region":c.region,"market":c.market,"items":r["scan_queue"],"estimate_at":r["queue_estimate_at"],"expires_at":r["queue_estimate_at"].as_u64().filter(|n|*n>0).map_or(0,|n|n+c.age),"upload_revision":r["upload_revision"],"sale_hour":hour,"sale_prices":sale_prices});
         let candidates =
             json!({"items":r["scan_queue"],"tsm":r["tsm"],"upload_revision":r["upload_revision"]});
         let mut times = vec![self.feed.at];
@@ -183,7 +190,8 @@ impl State {
             .filter(|n| fresh(*n, t, c.age))
             .map(|n| n + c.age + 1)
             .min()
-            .unwrap_or(u64::MAX);
+            .unwrap_or(u64::MAX)
+            .min((hour + 1) * 3600);
         for (path, data) in [
             ("/api/report", r),
             ("/api/status", status),
@@ -193,7 +201,8 @@ impl State {
             self.views
                 .insert(path, serde_json::to_vec(&data).unwrap().into());
         }
-        self.generation += 1
+        self.generation += 1;
+        Ok(())
     }
 }
 fn header(r: &Request, key: &str) -> Vec<String> {
@@ -482,7 +491,9 @@ fn handle(mut r: Request, market: &markets::Market, path: &str) {
     if path == "/api/scan-queue" && s.bundle.is_none() {
         return fail(r, 503, "awaiting first upload");
     }
-    s.refresh(c, now());
+    if let Err(error) = s.refresh(c, now()) {
+        return fail(r, 503, &error);
+    }
     if path == "/api/purchase-quote" {
         let Some(q) = r
             .url()
@@ -771,13 +782,13 @@ mod tests {
         .unwrap();
         save(&c.dir, "tsm-public.json", &serde_json::to_vec(&f).unwrap()).unwrap();
         let mut s = restore(&c).unwrap();
-        s.refresh(&c, 100);
+        s.refresh(&c, 100).unwrap();
         let r: Value = serde_json::from_slice(&s.views["/api/report"]).unwrap();
         assert!(r["items"][0]["listed_units"].is_null());
         assert_eq!(r["items"][0]["estimate"], 7);
-        s.refresh(&c, 101);
+        s.refresh(&c, 101).unwrap();
         assert_eq!(s.generation, 1);
-        s.refresh(&c, 101 + c.age);
+        s.refresh(&c, 101 + c.age).unwrap();
         let r: Value = serde_json::from_slice(&s.views["/api/report"]).unwrap();
         assert_eq!(r["items"][0]["estimate"], 7);
         assert_eq!(r["items"][0]["estimate_stale"], true);

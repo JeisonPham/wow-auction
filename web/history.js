@@ -120,7 +120,9 @@ function hourlyChart(columns, url, key, highPrice, dates) {
         : bin.days + (bin.days === 1 ? " sampled day" : " sampled days");
     return {
       value,
-      detail: [money(value), coverage, s.best.get(hour)]
+      detail: [money(value), coverage,
+        bin?.range && "observed range " + money(bin.range[0]) + " – " + money(bin.range[1]),
+        s.best.get(hour)]
         .filter(Boolean)
         .join(" · "),
     };

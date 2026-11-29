@@ -20,6 +20,8 @@ local cat={items={
 }}
 local function lot(size,price,n) return {lots={[size]={[price]=n}}} end
 local market,region="Normal-Alliance","Forever-US"
+local queue={region=region,market=market,saleHour=0,salePrices={[3]=30,[4]=160}}
+WowAuctionSyncQueues={[region.."/"..market]=queue}
 local full={region=region,capturedAt=990,complete=true,items={
     [1]=lot(2,8,5),[2]=lot(1,35,10),[3]=lot(1,30,100),[4]=lot(1,160,10),[6]=lot(1,10,4),[7]=lot(3,12,2)
 }}
@@ -34,6 +36,11 @@ end
 local model=evaluate()
 assert(find(model,"r/c/Craft → vendor").profit==38)
 assert(find(model,"r/c/Craft → auction").profit==67)
+full.items[4]=lot(1,16000,10)
+assert(find(evaluate(),"r/c/Craft → auction").profit==67)
+queue.saleHour=-1
+assert(not find(evaluate(),"r/c/Craft → auction").proceeds)
+queue.saleHour=0
 local chain=find(model,"chain/c/Craft → vendor")
 assert(chain.cost==10 and chain.profit==90 and #chain.steps==3 and chain.learned[1]=="Ada")
 assert(chain.seconds==12 and math.abs(chain.hourly-2.7)<0.000001)

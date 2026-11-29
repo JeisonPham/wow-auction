@@ -119,10 +119,14 @@ function W.missingOpportunityItems(profile, db, region, market, now)
     return ids
 end
 
--- Called in short coroutine slices by the panel. No server estimate is a price source here.
+-- Called in short coroutine slices by the panel. Purchases use local stack prices. Auction exits use the synced historical average.
 function W.evaluateOpportunities(cat, profile, db, region, market, batch, now, pulse)
     local full, target = W.marketBooks(db, region, market)
-    local book, metadata, earliestExpiry = {}, {}, INF
+    local queue = WowAuctionSyncQueues and WowAuctionSyncQueues[region.."/"..market] or WowAuctionSyncQueue
+    local hour = math.floor(now/3600)
+    local sales = queue and queue.region == region and queue.market == market and queue.saleHour == hour and queue.salePrices
+    local book, metadata, earliestExpiry = {}, {}, sales and (hour+1)*3600 or INF
+    sales = sales or {}
     local function meta(id)
         if not metadata[id] then
             local base, live = cat.items[id] or {}, profile.itemInfo[id] or {}
@@ -153,8 +157,6 @@ function W.evaluateOpportunities(cat, profile, db, region, market, batch, now, p
                 local x,y = a[2]/a[1], b[2]/b[1]
                 return x < y or (x == y and a[1]<b[1])
             end)
-            local first=q.lots[1]
-            q.ask = first and first[2]/first[1]
         end
         book[id]=q
         return q
@@ -297,7 +299,7 @@ function W.evaluateOpportunities(cat, profile, db, region, market, batch, now, p
     local function exits(id,count,plan,r,prefix)
         local item=meta(id)
         local cost, oldest=costOf(plan.raw,batch,r~=nil)
-        local function row(kind, unit, saleAt, saleIDs, destroys)
+        local function row(kind, unit, saleIDs, destroys)
             local out=unit and math.floor(unit*count*batch)
             local profit=cost and out and out-cost
             -- Only buy flips need a listed item. Craft recipes stay browsable without a quote.
@@ -306,24 +308,23 @@ function W.evaluateOpportunities(cat, profile, db, region, market, batch, now, p
             results[#results+1]={seconds=seconds,hourly=profit and period and period>0 and profit*.36/(batch*period) or nil,
                 learned=r and learned[r.id],skill=r and r.skill,key=prefix.."/"..kind, item=id,name=r and r.name or item.name,
                 kind=kind, profession=r and r.profession, cost=cost, proceeds=out, profit=profit,
-                at=math.min(oldest or INF,saleAt or INF), raw=plan.raw,steps=plan.steps,
+                at=oldest or INF, raw=plan.raw,steps=plan.steps,
                 saleIDs=saleIDs,craft=r~=nil}
         end
         if r or (item.sell and item.sell>0) then row(r and "Craft → vendor" or "Buy → vendor",item.sell) end
         if r and item.trade then
-            local q=quote(id)
-            row("Craft → auction",q.ask and q.ask*323/400,q.at,{id})
+            local unit=sales[id]
+            row("Craft → auction",unit and unit*323/400,{id})
         end
         local drops=cat.bands[item.band]
         if drops then
-            local gross, saleAt, ids=0,INF,{}
+            local gross, ids=0,{}
             for mat,qty in pairs(drops) do
-                local q=quote(mat)
-                if gross and q.ask then gross=gross+qty*q.ask else gross=nil end
-                saleAt=math.min(saleAt,q.at or INF)
+                local unit=sales[mat]
+                if gross and unit then gross=gross+qty*unit else gross=nil end
                 ids[#ids+1]=mat
             end
-            row(r and "Craft → disenchant" or "Buy → disenchant",gross and gross*323/400,saleAt,ids,true)
+            row(r and "Craft → disenchant" or "Buy → disenchant",gross and gross*323/400,ids,true)
         end
     end
     for _,r in ipairs(recipes) do

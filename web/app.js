@@ -104,7 +104,7 @@ function prefs() {
     search: "",
     level: "",
     profession: "",
-    sort: view() === "market" ? "name" : "profit",
+    sort: view() === "market" ? "name" : view() === "opportunities" ? "expected_profit" : "profit",
     page: 0,
     open: {},
     calc: {},
@@ -168,8 +168,9 @@ function setup() {
           ["units", "Most checked units"],
         ]
       : [
-          ["profit", "Highest profit"],
-          ["gold_per_hour", "Highest gold per hour"],
+          ["expected_profit", "Highest expected order profit"],
+          ["gold_per_hour", "Highest mean gold/hour"],
+          ["profit", "Highest profit per run"],
           ["name", "Item name"],
           v === "professions"
             ? ["level", "Character level"]
@@ -178,6 +179,7 @@ function setup() {
     p.sort,
   );
   render();
+  if (report && v !== "market") warmTrials();
 }
 function patternText(req = {}) {
   const { pattern, pattern_id, pattern_character_level, pattern_quest_level } =
@@ -282,13 +284,15 @@ function pathSteps(r, batch) {
 }
 function trainingPlans(rows) {
   const byHour = prefs().sort === "gold_per_hour";
-  const list = rows.length ? AuctionMath.call("training", rows.map(({r}) => ({
-    kind:r.kind, profit:r.profit, score:byHour ? r.timing?.gold_per_hour : r.profit,
-    ready:r.ready, stock:r.stock, profession:r.profession,
+  const byOrder = prefs().sort === "expected_profit";
+  const list = rows.length ? AuctionMath.call("training", rows.map(({r, order}) => ({
+    kind:r.kind, profit:byHour || byOrder ? order?.profit : r.profit,
+    score:byHour ? order?.hourlyMean : byOrder ? order?.profit : r.profit,
+    ready:r.ready, stock:byHour || byOrder ? null : r.stock, profession:r.profession,
   }))).map(index => rows[index]) : [];
   const trainingGold = Number(prefs().trainingCost);
   const payback = (profit) =>
-    trainingGold > 0 && Number.isFinite(trainingGold)
+    trainingGold > 0 && Number.isFinite(trainingGold) && profit > 0
       ? " · " +
         AuctionMath.scalar.training_runs(trainingGold, profit).toLocaleString() +
         " profitable crafts to recover your budget"
@@ -307,11 +311,11 @@ function trainingPlans(rows) {
     "</p>" +
     (list.length
       ? "<p>Highest projected " +
-        (byHour ? "repeat gold per hour" : "profit per craft") +
+        (byHour ? "mean gold/hour for the optimal order" : byOrder ? "expected order profit" : "profit per craft") +
         " requiring training or a roster check, by profession. Enter the gold you expect to spend on training and patterns to see how many crafts would repay it.</p><ul>" +
         list
           .map(
-            ({ i, r }) =>
+            ({ i, r, order }) =>
               "<li><strong>" +
               esc(r.profession) +
               " · " +
@@ -321,7 +325,7 @@ function trainingPlans(rows) {
               " · " +
               money(r.profit) +
               " per craft" +
-              (r.timing ? " · " + hourly(r.timing.gold_per_hour) : "") +
+              (order?.casts ? " · " + craftCount(order) + " · " + money(order.profit) + " expected · " + hourly(order.hourlyMean) : "") +
               payback(r.profit) +
               "<br>" +
               esc(r.advice) +
@@ -443,8 +447,9 @@ function render(preserveDraft = false) {
         (!p.level ||
           (r.required_character_level != null &&
             r.required_character_level <= Number(p.level)))
-      )
-        rows.push({ i, r, key: i.id + "-" + index });
+      ) {
+        rows.push({ i, r, order:orderEstimate(i,r,calc(i,r,p)), key: i.id + "-" + index });
+      }
     }
   }
   $("training").hidden = v !== "professions" || p.access === "ready";
@@ -461,7 +466,8 @@ function render(preserveDraft = false) {
   const num = (x) =>
     ({
       profit: x.r?.profit,
-      gold_per_hour: x.r?.timing?.gold_per_hour,
+      expected_profit: x.order?.profit,
+      gold_per_hour: x.order?.hourlyMean,
       estimate: x.i.estimate,
       units: x.i.listed_units,
       stock: { verified: 2, estimated: 1, insufficient: 0 }[x.r?.stock],
@@ -494,7 +500,9 @@ function render(preserveDraft = false) {
           (!p.pricing || p.pricing === "forecast") ? "Mean cost / run" : "Cost / run",
           (!p.pricing || p.pricing === "forecast") ? "Mean profit / run" : "Profit / run",
           "Time / run",
-          "Repeat gold/hour",
+          "Optimal order",
+          "Expected order profit",
+          "Mean gold/hour",
           "Stock",
           ...(showBatch ? ["Batch estimate"] : []),
         ]
@@ -505,7 +513,7 @@ function render(preserveDraft = false) {
   const focusedHour = document.activeElement.closest(".hourly-chart")?.dataset.chartKey;
   $("body").innerHTML = rows
     .slice(start, start + 40)
-    .map(({ i, r, key }, j) => {
+    .map(({ i, r, order, key }, j) => {
       const open = market && !!p.open[key],
         idx = start + j;
       const cells = market
@@ -545,7 +553,9 @@ function render(preserveDraft = false) {
               (r.timing?.assumed_cast
                 ? "<br><small>Assumed cast time</small>"
                 : ""),
-            hourly(r.timing?.gold_per_hour),
+            isCraft(r) ? orderStatus(order) : "—",
+            money(order?.profit),
+            hourly(order?.hourlyMean) + (order?.hourlyStd != null ? "<br><small>SD " + hourly(order.hourlyStd) + "</small>" : ""),
             '<span class="' +
               esc(r.stock) +
               '">' +
@@ -564,7 +574,7 @@ function render(preserveDraft = false) {
             c.batch +
             (c.batch === 1 ? " run" : " runs") +
             (r.timing
-              ? " · " + duration(b.seconds) + " · " + hourly(b.goldPerHour)
+              ? " · " + duration(b.seconds)
               : "") +
             "</small>" +
             (b.shortages.length
@@ -673,6 +683,7 @@ const defaultSimAssumptions = $("sim-assumptions").textContent;
 function clearSimulation() {
   simulationWorker?.terminate();
   simulationWorker = null;
+  $("sim-run").textContent = "Run simulation";
   $("sim-result").replaceChildren();
   $("sim-status").textContent = "";
 }
@@ -688,7 +699,7 @@ function craftYield(item, route, c) {
       (route.proceeds == null ? null : AuctionMath.scalar.unit_value(route.proceeds, route.quantity)),
     marketSale: route.kind === "craft_auction" || destroys(route),
     saleItems: route.kind === "craft_auction"
-      ? [{id: item.id, name: item.name, quantity: route.quantity, unit_cost: item.estimate ?? null}]
+      ? [{id: item.id, name: item.name, quantity: route.quantity, unit_cost: item.sale_average?.unit ?? null}]
       : (route.outputs || []),
     timing: route.timing,
     returnStack:
@@ -748,7 +759,7 @@ function openSimulation(name, model, shortages, at, preserveDraft = false) {
     : ["Item", "Quantity", "Quote per unit", "Source"]).map(label => "<th>" + label + "</th>").join("");
   $("sim-sales").textContent = "";
   $("sim-assumptions").textContent = model.optimize
-    ? "Auction prices and stock vary around their last observations. Each cast rolls its yield. Vendor prices are fixed. A trial skips the whole order if stock or gold runs short, earning zero. Filled orders include losses and assume all output sells. A tie favors fewer crafts."
+    ? "Each trial prices the entire order. Auction sale prices vary around the seven-day moving average of completed hourly observations. Vendor prices are fixed. Unfilled orders earn zero and filled orders assume the output sells. Gold/hour counts this order once over at least one hour, including its crafting time and cooldowns."
     : model.order
     ? "Prices and listed stack counts vary independently around the last recorded in-game or Blizzard snapshot. Older observations are marked Stale. Each reagent gets its own normal price and stock draws. Purchases use whole stacks, cheapest per unit first, and can use a vendor at a fixed price. Reagent cost excludes postage."
     : defaultSimAssumptions;
@@ -843,6 +854,7 @@ function kellyResults(k, batch) {
   );
 }
 function showSimulationResults(result, trials) {
+  $("sim-run").textContent = "Draw fresh trials";
   if (simulationModel.optimize) {
     $("sim-status").textContent = trials.toLocaleString() + " trials completed.";
     $("sim-result").innerHTML = optimizationResults(result);
@@ -886,8 +898,13 @@ function showSimulationResults(result, trials) {
       ["Trials with positive profit", result.profitPercent.toFixed(1) + "%"],
     );
   }
+  if (result.repeatGoldPerHour != null) {
+    stats.push(["Repeat gold/hour", hourly(result.repeatGoldPerHour)],
+      ["Middle 90% of simulated batch rates (including cooldowns)",
+        hourly(result.repeatRateRange.p5) + " – " + hourly(result.repeatRateRange.p95)]);
+  }
   if (result.goldPerHour != null)
-    stats.push(["Mean batch gold/hour", hourly(result.goldPerHour)]);
+    stats.push(["Mean gold/hour starting with cooldowns ready", hourly(result.goldPerHour)]);
   $("sim-result").innerHTML =
     (result.kelly
       ? kellyResults(result.kelly, simulationModel.batch) +
@@ -926,7 +943,7 @@ $("sim-close").onclick = () => $("simulation").close();
 $("simulation").onclose = () => {
   clearSimulation();
   simulationModel = null;
-  if (report && view() !== "market" && (prefs().pricing || "forecast") === "forecast") render(true);
+  if (report && view() !== "market") render(true);
   if (report) { warmCustomRoutes(); warmTrials(); }
 };
 $("sim-form").oninput = () => { displayedTrial = null; clearSimulation(); };
@@ -990,11 +1007,13 @@ $("sim-form").onsubmit = async (event) => {
   }
   const cache = trialCache;
   const key = trialKey(model,trials,volatility);
-  if (cache.has(key) && displayedTrial !== key) {
+  const resample = displayedTrial === key;
+  if (cache.has(key) && !resample) {
     displayedTrial = key;
     showSimulationResults(cache.get(key),trials);
     return;
   }
+  displayedTrial = null;
   $("sim-status").textContent = model.optimize ? "Simulating markets and comparing craft sizes…" : "Running simulation…";
   try {
     const worker = new Worker("/price-simulation.js");
@@ -1004,7 +1023,7 @@ $("sim-form").onsubmit = async (event) => {
       clearSimulation();
       if (data.error) $("sim-status").textContent = data.error;
       else {
-        cache.set(key,data.result);
+        if (!resample) cache.set(key,data.result);
         displayedTrial = key;
         showSimulationResults(data.result,trials);
       }
@@ -1015,7 +1034,7 @@ $("sim-form").onsubmit = async (event) => {
       $("sim-status").textContent =
         "Simulation interrupted. Run it again to retry.";
     };
-    worker.postMessage({ model, trials, volatility, module: AuctionMath.module });
+    worker.postMessage({ model, trials, volatility, resample, module: AuctionMath.module });
   } catch {
     clearSimulation();
     $("sim-status").textContent =
@@ -1076,7 +1095,7 @@ function forecastRoute(item, route) {
   const model = {batch: 1, lines: route.inputs, proceeds: route.proceeds, yield: output};
   // Repeatable screening trials keep the table stable when filtering or navigating.
   const forecast = sigma === 10 && !range && route.screening ? route.screening : AuctionMath.call("forecast", model, 512, sigma, item.id);
-  const timing = route.timing && {...route.timing, gold_per_hour: forecast.repeatGoldPerHour};
+  const timing = route.timing && {...route.timing, ...forecast.meanTiming, gold_per_hour: forecast.repeatGoldPerHour};
   const priced = {
     ...route, forecast, baseRoute: route, timing,
     cost: forecast.cost, proceeds: forecast.proceeds, profit: forecast.profit,
@@ -1085,9 +1104,10 @@ function forecastRoute(item, route) {
   return priced;
 }
 function basisText(r) {
-  if (r.forecast) return "Monte Carlo forecast from 512 one-run trials at " + (saved.simulation?.volatility ?? 10) + "% price deviation. Assumes the quoted inputs can be bought.";
-  if (r.percentileMode) return "Quantity percentile budgets each reagent at its selected unit price.";
-  return r.shopping ? "Current listing prices for this batch." : "Latest available prices. In-game prices are unit-weighted averages.";
+  const sale = r.kind === "craft_auction" || destroys(r) ? " Auction proceeds use the seven-day moving average for each output." : "";
+  if (r.forecast) return "Monte Carlo forecast from 512 one-run trials at " + (saved.simulation?.volatility ?? 10) + "% price deviation. Assumes the quoted inputs can be bought." + sale;
+  if (r.percentileMode) return "Quantity percentile budgets each reagent at its selected unit price." + sale;
+  return (r.shopping ? "Current reagent listing prices for this batch." : "Latest available reagent prices. In-game prices are unit-weighted averages.") + sale;
 }
 function summary(i, r, c) {
   return AuctionMath.call("summary", itemForPricing(i), routeForPricing(r), c);
@@ -1105,13 +1125,13 @@ function batchTiming(r, b) {
         duration(wait) +
         " cooldown wait)"
       : "") +
-    " · Batch profit per hour " +
-    hourly(b.goldPerHour)
+    " · Repeat gold/hour " + hourly(b.repeatGoldPerHour) +
+    " · Batch profit per hour " + hourly(b.goldPerHour) + " starting with cooldowns ready"
   );
 }
 function timingBasis(r) {
   return (
-    "Starts with recipes ready. Known recipe cooldowns apply between casts. Travel, mail, vendor visits and auction sale time are excluded." +
+    "Batch time ends at the last craft or disenchant. Repeat gold/hour includes the wait until the route can start again. Travel, mail, vendor visits and auction sale time are excluded." +
     (r.timing.assumed_cast
       ? " Uses a 3s estimate for a craft with no recorded cast time."
       : "")
@@ -1133,9 +1153,12 @@ function steps(r) {
 }
 function instructions(i, r, c) {
   const b = summary(i, r, c);
+  const order = orderEstimate(i,r,c);
   return [
     "## " + i.name + " — " + r.name,
     routeLabel(r),
+    ...(order?.casts != null ? ["Optimal order · " + craftCount(order) + " · " + money(order.profit)
+      + " expected profit · " + hourly(order.hourlyMean) + " mean · " + hourly(order.hourlyStd) + " SD"] : []),
     "Runs: " + c.batch,
     ...(r.advice ? [r.advice] : []),
     "Characters: " +
@@ -1306,8 +1329,8 @@ main.onclick = async (e) => {
     );
   } else if (btn.hasAttribute("data-sim-order") || btn.hasAttribute("data-optimize")) {
     const { i, r } = rows[Number(btn.closest(".route").dataset.idx)];
-    const model = craftOrderModel(i, r, calc(i, r));
-    model.optimize = btn.hasAttribute("data-optimize");
+    const c = calc(i,r);
+    const model = btn.hasAttribute("data-optimize") ? optimizerModel(i,r,c) : craftOrderModel(i,r,c);
     openSimulation(i.name, model, [], report.generated_at);
   } else if (btn.hasAttribute("data-sim-craft")) {
     const el = btn.closest(".route");

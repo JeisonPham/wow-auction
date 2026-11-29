@@ -73,7 +73,7 @@ function renderItemPage() {
       dailyPriceChart([], key, key, item.charts.daily) + '</section>';
   }
   page.innerHTML = '<div class="item-report"><p class="route-subtitle">Item #' + item.id + ' · '+esc(report.region)+' / '+esc(report.market)+'</p>' +
-    '<dl class="route-metrics">'+fact("Latest unit quote",money(item.estimate))+fact("Lowest listed ask",money(detail?.lowest))+
+    '<dl class="route-metrics">'+fact("Latest unit quote",money(item.estimate))+fact("Seven-day sale average",item.sale_average ? money(item.sale_average.unit) + " · " + item.sale_average.hours + " sampled hours" : "Needs three sampled hours in the last seven days")+fact("Lowest listed ask",money(detail?.lowest))+
     fact("Unit-weighted mean ask",money(detail?.mean))+fact("Auction listings",observedNumber(detail?.count))+fact("Listed units",observedNumber(book?.available))+'</dl>'+
     '<p class="hint">'+esc(priceObservation(item))+(item.estimate_at ? ' · '+esc(timestamp(item.estimate_at)) : '')+'</p>'+
     (item.vendor_buy != null || item.vendor_sell != null ? '<p>Vendor purchase · '+money(item.vendor_buy)+' &nbsp; Vendor payout · '+money(item.vendor_sell)+'</p>' : '') +

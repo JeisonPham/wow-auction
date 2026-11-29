@@ -115,6 +115,7 @@ function materialCard(material, route, history, daily) {
     <dl class="material-facts">
       ${purchase ? `<div><dt>Batch purchase</dt><dd>${esc(need.toLocaleString())} × ${money(purchase.unit_cost)} <small>${esc(lineBasis(purchase, route))}</small></dd></div>` : ""}
       <div><dt>Latest auction price</dt><dd>${money(i?.estimate)} <small>${esc(priceObservation(i))}</small></dd></div>
+      ${roles.has("Auction sale") || roles.has("Disenchant sale") ? `<div><dt>Seven-day sale average</dt><dd>${i?.sale_average ? money(i.sale_average.unit) + " · " + i.sale_average.hours + " sampled hours" : "Needs three sampled hours"}</dd></div>` : ""}
       ${stock?.available != null ? `<div><dt>Listed units</dt><dd>${stock.available.toLocaleString()} <small>${esc(age(stock.observed_at))}</small></dd></div>` : ""}
       ${i?.vendor_buy != null ? `<div><dt>Vendor purchase</dt><dd>${money(i.vendor_buy)} each</dd></div>` : ""}
       ${i?.vendor_sell != null ? `<div><dt>Vendor payout</dt><dd>${money(i.vendor_sell)} each</dd></div>` : ""}
@@ -137,6 +138,7 @@ function fullRoute(item, r) {
   const c = calc(item, r),
     b = summary(item, r, c);
   const materials = routeMaterials(item, r, c.batch);
+  const order = orderEstimate(item,r,c);
   const history = historyForMaterials(materials, r);
   prepareTiming(history, materials, routeFloor(r), !(r.hourly_profile && c.batch === 1 && !r.percentileMode && !r.shopping && !c.mail));
   const daily = prefs().chartPeriod === "daily";
@@ -155,11 +157,16 @@ function fullRoute(item, r) {
   return {
     history,
     html: `<div class="route route-report" data-idx="0" data-route="0">
-    <p class="route-subtitle">${esc([routeLabel(r), r.name !== item.name ? r.name : "", r.profession, c.batch.toLocaleString() + (c.batch === 1 ? " run" : " runs")].filter(Boolean).join(" · "))}</p>
+    <p class="route-subtitle">${esc([routeLabel(r), r.name !== item.name ? r.name : "", r.profession].filter(Boolean).join(" · "))}</p>
+    ${isCraft(r) ? `<dl class="route-metrics">
+      ${metric("Optimal order",orderStatus(order))}${metric("Expected order profit",money(order?.profit))}
+      ${metric("Mean gold/hour",hourly(order?.hourlyMean))}${metric("Gold/hour standard deviation",hourly(order?.hourlyStd))}
+    </dl><p class="hint">${order?.error ? esc(order.error) : "The hourly estimate uses one optimal order at the recorded supply and budget. Orders shorter than an hour count once. Longer orders include their full cycle time."}</p>` : ""}
+    <h2>Batch preview · ${c.batch.toLocaleString()}${c.batch === 1 ? " run" : " runs"}</h2>
     <dl class="route-metrics">
       ${metric("Batch profit", money(b.net), profitability(b.net))}
       ${metric("Batch cost", money(b.cost))}${metric("Sale proceeds", money(b.out))}
-      ${metric("Batch time", duration(b.seconds))}${metric("Batch gold per hour", hourly(b.goldPerHour))}
+      ${metric("Batch time", duration(b.seconds))}${isCraft(r) ? "" : metric("Repeat gold/hour", hourly(b.repeatGoldPerHour))}
     </dl>
     <div class="route-actions">${itemLink(item.id,"Item prices and listings")}${isCraft(r) ? '<button class="sim-launch" aria-haspopup="dialog" data-sim-order>Estimate cost for a quantity</button><button class="sim-launch" aria-haspopup="dialog" data-optimize>Find optimal craft quantity</button>' + craftSimulationButton(r) : ""}<button data-copy>Copy Markdown</button></div>
     <div class="route-columns">

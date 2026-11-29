@@ -35,6 +35,33 @@ class HourlyArchiveTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM prices").fetchone()[0], 0)
             self.assertEqual(quote(), [[11*h, None, None]])
 
+    def test_sale_average_resists_spikes_and_tracks_sustained_changes(self):
+        with closing(sqlite3.connect(":memory:")) as db, db:
+            db.executescript(history.SCHEMA)
+            hour = 300
+            def quote(item, h, price, second=0):
+                return (item, h*3600+second, 4, price, 1, 1, [[1,price,1]])
+            samples = [quote(1, h, 20) for h in range(hour-5, hour-1)]
+            samples += [quote(1,hour-1,2000), quote(1,hour,5000),
+                        quote(1,hour-169,4000), quote(2,hour-2,10), quote(2,hour-1,20)]
+            # Repeated scans in one hour replace the observation. Only one vote survives.
+            samples += [quote(1,hour-1,3000,s) for s in range(1,6)]
+            history.store(db,samples,0)
+            self.assertEqual(history.sale_averages(db,hour), {1:[20,1,5]})
+            history.store(db,[quote(1,hour,100,1), quote(1,hour+1,100)],0)
+            self.assertEqual(history.sale_averages(db,hour+2)[1], [52,1,7])
+            self.assertEqual(history.sale_averages(db,hour+170), {})
+
+    def test_sale_average_window_and_sold_out_hours(self):
+        with closing(sqlite3.connect(":memory:")) as db, db:
+            db.executescript(history.SCHEMA)
+            hour = 300
+            history.store(db, [(1,h*3600,3,p,1,1,[[1,p,1]]) for h,p in
+                               [(131,1),(132,10),(133,20),(134,30),(135,1000),(136,3000)]],0)
+            history.store(db,[(0,135*3600+5,4,0,0,0,[]),(1,136*3600+5,4,0,0,0,[])],0)
+            self.assertEqual(history.sale_averages(db,hour), {1:[20,1,3]})
+            self.assertEqual(history.sale_averages(db,hour+1), {})
+
     def test_archived_counts_migrate_and_retain_unknowns(self):
         old_schema = history.SCHEMA.replace("lots TEXT, listings INTEGER", "lots TEXT")
         with closing(sqlite3.connect(":memory:")) as db, db:

@@ -61,6 +61,7 @@ items[5].routes = [
   {
     ...route,
     name: "Green Lens",
+    outputs:[{id:9002,name:"Dust",quantity:1,unit_cost:100}],
     kind: "craft_disenchant",
     profession: "Engineering",
     required_character_level: null,
@@ -117,6 +118,7 @@ items[6].routes = [
 items[40].id = 1001;
 items[41].id = 9001;
 items[42].id = 9002;
+items[42].sale_average = {unit:100,hours:6};
 let fail = false,
   copied;
 const historicDay = (Math.floor(at / 86400) - 4) * 86400;
@@ -243,6 +245,17 @@ async function runSimulation() {
   assert.equal(d.querySelector("#sim-gold").disabled, true);
   assert.equal(d.querySelector("#sim-yield-min").disabled, true);
   assert.match(d.querySelector("#sim-inputs").textContent, /7cBooty Bay Broker/);
+  const baseline = d.querySelector("#sim-result").innerHTML;
+  assert.equal(d.querySelector("#sim-run").textContent, "Draw fresh trials");
+  await runSimulation();
+  dialog.close();
+  d.querySelector("[data-sim-item]").click();
+  assert.equal(d.querySelector("#sim-result").innerHTML, baseline, "a manual draw preserves the automatic estimate");
+  d.querySelector("#refresh").click();
+  for (let i = 0; i < 300 && !d.querySelector("#sim-status").textContent.includes("Market data updated"); i++) await wait();
+  assert.match(d.querySelector("#sim-status").textContent, /Market data updated/);
+  await runSimulation();
+  assert.equal(d.querySelector("#sim-result").innerHTML, baseline, "an identical new snapshot reproduces the estimate");
   d.querySelector("#sim-volatility").value = 0;
   assert.match(await runSimulation(), /Median unit price7c/);
   d.querySelector("#sim-close").click();
@@ -305,8 +318,12 @@ async function runSimulation() {
   assert.match(sorted[1].textContent, /Character level 35/);
   assert.match(sorted[2].textContent, /Character level unknown/);
   filter("sort", "gold_per_hour");
-  assert.match(d.querySelector("#body tr").textContent, /Chained/);
-  assert.match(panel.textContent, /Highest projected repeat gold per hour/);
+  for (let i=0; i<600 && d.querySelector("#body").textContent.includes("Simulating…"); i++) await wait();
+  const column = title => [...d.querySelectorAll("#head th")].find(th => th.textContent === title).cellIndex;
+  const rates = [...d.querySelectorAll("#body tr")].map(tr => parseFloat(tr.cells[column("Mean gold/hour")].textContent));
+  assert.ok(rates.every(Number.isFinite));
+  assert.deepEqual(rates,[...rates].sort((a,b)=>b-a));
+  assert.match(panel.textContent, /Highest projected mean gold\/hour for the optimal order/);
   filter("route", "chain");
   assert.equal(d.querySelectorAll("#body>tr").length, 1);
   visitRoute();
@@ -365,6 +382,8 @@ async function runSimulation() {
   search.value = "BUCK";
   search.oninput({ target: search });
   assert.equal(d.querySelectorAll("#body>tr").length, 1);
+  assert.equal(d.querySelector("#body>tr").cells[column("Optimal order")].textContent, "2 crafts");
+  assert.match(d.querySelector("#body>tr").cells[column("Mean gold/hour")].textContent, /g\/hSD .*g\/h/);
   visitRoute();
   const batch = d.querySelector('[data-field="batch"]');
   assert.equal(batch.placeholder, "3");
@@ -372,6 +391,7 @@ async function runSimulation() {
   batch.value = "2";
   batch.dispatchEvent(new w.Event("change", { bubbles: true }));
   assert.match(estimate(), /Batch time1m 5s/);
+  assert.match(estimate(), /Repeat gold\/hour 0.5 g\/h/);
   filter("batchSize", "5");
   assert.match(estimate(), /Batch time1m 5s/);
   assert.match(d.body.textContent, /Stock shortage · Ore needs 6, checked 4/);
@@ -385,6 +405,7 @@ async function runSimulation() {
     /Estimated batch time 1m 5s \(10s casting, 55s cooldown wait\)/,
   );
   assert.match(copied, /Batch profit per hour 0.75 g\/h/);
+  assert.match(copied, /Repeat gold\/hour 0.41 g\/h/);
   assert.match(copied, /Ada/);
   d.querySelector("[data-sim-order]").click();
   assert.equal(d.querySelector("#sim-target").value, "2");
@@ -427,6 +448,8 @@ async function runSimulation() {
   const projected = await runSimulation();
   assert.match(projected, /Mean batch cost64c/);
   assert.match(projected, /Mean batch profit1s 36c/);
+  assert.match(projected, /Repeat gold\/hour0.41 g\/h/);
+  assert.match(projected, /Middle 90% of simulated batch rates \(including cooldowns\)0.41 g\/h – 0.41 g\/h/);
   assert.match(
     projected,
     /Full Kelly target before rounding or stock limits1g 1c \(100%/,
@@ -670,10 +693,11 @@ async function runSimulation() {
     assert.equal(d.querySelector(".route-metrics"), null);
   }
   // The optimizer uses last-known stack depth even when the live shopping view has expired.
+  buckle.sale_average = {unit:80,hours:12};
   buckle.routes.push({...route, kind:"craft_auction", recipe_id:"sale-test", net_unit_value:1});
   orderBook = {
-    1001:{source:"In-game full scan", observed_at:at-86400, stale:true, available:6, lots:[[1,10,6]]},
-    2000:{source:"Blizzard Auction House", observed_at:at+2, stale:false, available:1, lots:[[1,100,1]]},
+    1001:{source:"In-game full scan", observed_at:at-86400, stale:true, available:3, lots:[[1,10,3]]},
+    2000:{source:"Blizzard Auction House", observed_at:at+2, stale:false, available:2, lots:[[1,100,1],[1,200,1]]},
   };
   d.querySelector("#refresh").click();
   await wait();
@@ -681,10 +705,14 @@ async function runSimulation() {
   d.querySelector("[data-optimize]").click();
   for (const [id,value] of Object.entries({"sim-limit":2, "sim-volatility":0, "sim-stock-spread":0,
     "sim-yield-min":1, "sim-yield-max":1, "sim-budget":""})) d.getElementById(id).value = value;
-  assert.match(await runSimulation(), /Expected net profit across all trials1s 1c/);
+  const evaluated = await runSimulation();
+  assert.match(evaluated, /Crafts1Finished pieces per filled order1/);
+  assert.match(evaluated, /Expected net profit across all trials34cMean gold\/hour0.0034 g\/hGold\/hour standard deviation0 g\/h/);
   assert.match(d.querySelector("#sim-inputs").textContent,/In-game full scan · Stale/);
-  assert.match(d.querySelector("#sim-sales").textContent,/Blizzard Auction House/);
+  assert.match(d.querySelector("#sim-sales").textContent,/80c seven-day moving average \(12 sampled hours\)/);
   dialog.close();
+  for (let i=0;i<600 && !estimate().includes("Optimal order1 craftExpected order profit34c");i++) await wait();
+  assert.match(estimate(), /Optimal order1 craftExpected order profit34c\s+Mean gold\/hour0.0034 g\/h/);
   // Internal item links and Back use the same published version without network reads.
   const beforeItem = reportHits;
   const oldPath = w.location.href;
@@ -709,6 +737,10 @@ async function runSimulation() {
   assert.equal(w.location.href,oldPath);
   assert.ok(d.querySelector(".route-report"));
   assert.equal(reportHits,beforeItem);
+  orderBook[1001] = {...orderBook[1001], available:0, lots:[]};
+  d.querySelector("#refresh").click();
+  for (let i=0;i<600 && !estimate().includes("Optimal order0 crafts");i++) await wait();
+  assert.match(estimate(), /Optimal order0 craftsExpected order profit0c\s+Mean gold\/hour0 g\/h/);
   console.log(
     "Dashboard search, pagination, profit filters, routes, batch shortage, postage, clipboard and offline retention passed",
   );

@@ -131,6 +131,17 @@ fn vendor_fallback_and_newer_full() {
 }
 #[test]
 fn disenchant_yields() {
+    let with_sales = |v: &Value| {
+        planner::report_with_sale_averages(
+            "Forever-US",
+            "Normal-Alliance",
+            Some(&decode(v)),
+            &Default::default(),
+            100,
+            101,
+            &[(31, (100, 1, 12))].into(),
+        )
+    };
     let mut v = fixture();
     let s = &mut v["snapshot"];
     s["items"]["30"] =
@@ -140,8 +151,10 @@ fn disenchant_yields() {
     s["disenchant"] =
         json!([{"class":2,"quality":2,"min_level":8,"max_level":10,"skill":50,"mats":{"31":1.5}}]);
     s["estimate_prices"]["30"] = price(50, 1, 1, 99);
-    s["estimate_prices"]["31"] = price(100, 1, 1, 99);
-    let r = report(&v, &Default::default(), 101);
+    let r = with_sales(&v);
+    assert!(item(&r, 31)["estimate"].is_null());
+    assert!(r["scan_queue"].as_array().unwrap().contains(&json!(31)));
+    assert_eq!(r["queue_estimate_at"], 99);
     assert_eq!(item(&r, 30)["routes"][0]["profit"], 71);
     assert_eq!(item(&r, 30)["routes"][0]["timing"]["elapsed_seconds"], 3.0);
     assert_eq!(item(&r, 30)["routes"][0]["stock"], "estimated");
@@ -149,13 +162,10 @@ fn disenchant_yields() {
         v["targeted"][0]["prices"][id] = price(p, 1, 1, 100);
         v["targeted"][0]["listed_units"][id] = 1.into()
     }
-    let r = report(&v, &Default::default(), 101);
-    assert_eq!(item(&r, 30)["routes"][0]["stock"], "verified");
+    let r = with_sales(&v);
+    assert_eq!(item(&r, 30)["routes"][0]["stock"], "estimated");
     v["snapshot"]["non_disenchantable"] = json!([30]);
-    assert_eq!(
-        item(&report(&v, &Default::default(), 101), 30)["routes"],
-        json!([])
-    )
+    assert_eq!(item(&with_sales(&v), 30)["routes"], json!([]))
 }
 #[test]
 fn queue_never_splits_a_recipe() {
@@ -312,6 +322,17 @@ fn character_level_combines_recipe_and_rank_and_keeps_unknowns_distinct() {
 }
 #[test]
 fn craft_exit_costs_and_profession_assignments() {
+    let with_sales = |v: &Value| {
+        planner::report_with_sale_averages(
+            "Forever-US",
+            "Normal-Alliance",
+            Some(&decode(v)),
+            &Default::default(),
+            100,
+            101,
+            &[(31, (1, 1, 12)), (2000, (300, 1, 12))].into(),
+        )
+    };
     let mut v = fixture();
     let s = &mut v["snapshot"];
     s["recipes"][0]["quantity"] = 2.into();
@@ -321,10 +342,18 @@ fn craft_exit_costs_and_profession_assignments() {
     s["professions"] = json!({"Ada":{"Blacksmithing":80,"Mining":60},"Bea":{"Enchanting":50}});
     s["complete_rosters"] = json!(["Ada", "Bea"]);
     s["non_disenchantable"] = json!([]);
-    s["estimate_prices"]["31"] = price(1, 1, 1, 99);
-    s["estimate_prices"]["2000"] = price(300, 1, 1, 99);
+    s["estimate_prices"]["31"] = price(2000, 1, 1, 99);
+    s["estimate_prices"]["2000"] = price(30000, 1, 1, 99);
     s["disenchant"] = json!([{"class":4,"quality":2,"min_level":1,"max_level":20,"mats":{"31":101.5},"skill":50}]);
-    let r = report(&v, &Default::default(), 101);
+    let no_history = report(&v, &Default::default(), 101);
+    assert!(recipe_route(&no_history, 2000, "buckle", "craft_auction")["proceeds"].is_null());
+    assert!(recipe_route(&no_history, 2000, "buckle", "craft_disenchant")["profit"].is_null());
+    let r = with_sales(&v);
+    assert_eq!(
+        item(&r, 2000)["sale_average"],
+        json!({"unit":300.0,"hours":12})
+    );
+    assert_eq!(item(&r, 2000)["estimate"], 30000.0);
     let de = recipe_route(&r, 2000, "buckle", "craft_disenchant");
     assert_eq!(de["cost"], 17);
     assert_eq!(de["proceeds"], 163);
@@ -352,17 +381,12 @@ fn craft_exit_costs_and_profession_assignments() {
     // Buying the reagents to craft the gear does not require buying that gear.
     v["targeted"][0]["listed_units"]["2000"] = 0.into();
     assert_eq!(
-        recipe_route(
-            &report(&v, &Default::default(), 101),
-            2000,
-            "buckle",
-            "craft_disenchant"
-        )["profit"],
+        recipe_route(&with_sales(&v), 2000, "buckle", "craft_disenchant")["profit"],
         146
     );
     v["snapshot"]["items"]["2000"]["binding"] = "Binds when picked up".into();
     v["snapshot"]["professions"]["Bea"]["Tailoring"] = 100.into();
-    let r = report(&v, &Default::default(), 101);
+    let r = with_sales(&v);
     let de = recipe_route(&r, 2000, "buckle", "craft_disenchant");
     assert_eq!(de["ready"], false);
     assert!(de["advice"].as_str().unwrap().contains("alt"));
@@ -373,7 +397,7 @@ fn craft_exit_costs_and_profession_assignments() {
         .all(|x| x["kind"] != "craft_auction"));
     v["snapshot"]["recipes"][0]["characters"] = json!([]);
     v["snapshot"]["professions"] = json!({"Ada":{"Blacksmithing":30,"Mining":1},"Bea":{}});
-    let r = report(&v, &Default::default(), 101);
+    let r = with_sales(&v);
     let route = recipe_route(&r, 2000, "buckle", "craft");
     assert!(route["advice"]
         .as_str()
@@ -384,7 +408,7 @@ fn craft_exit_costs_and_profession_assignments() {
     v["snapshot"]["items"]["2000"]["binding"] = "Unbound".into();
     v["snapshot"]["professions"] = json!({"Ada":{"Mining":1}});
     v["snapshot"]["complete_rosters"] = json!(["Ada"]);
-    let r = report(&v, &Default::default(), 101);
+    let r = with_sales(&v);
     assert!(
         recipe_route(&r, 2000, "buckle", "craft_disenchant")["advice"]
             .as_str()
@@ -392,7 +416,7 @@ fn craft_exit_costs_and_profession_assignments() {
             .contains("alt")
     );
     v["snapshot"]["complete_rosters"] = json!([]);
-    let r = report(&v, &Default::default(), 101);
+    let r = with_sales(&v);
     assert!(recipe_route(&r, 2000, "buckle", "craft")["advice"]
         .as_str()
         .unwrap()
@@ -401,6 +425,14 @@ fn craft_exit_costs_and_profession_assignments() {
 
 #[test]
 fn chains_craft_disenchant_reuse_drops_then_craft_and_vendor() {
+    fn chained_vendor(report: &Value) -> &Value {
+        item(report, 15)["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["kind"] == "craft" && r["stages"].is_array())
+            .unwrap()
+    }
     let mut v = fixture();
     let s = &mut v["snapshot"];
     s["items"] = json!({
@@ -424,7 +456,8 @@ fn chains_craft_disenchant_reuse_drops_then_craft_and_vendor() {
     let r = report(&v, &Default::default(), 101);
     let routes = item(&r, 15)["routes"].as_array().unwrap();
     assert_eq!(routes[0]["cost"], 900);
-    let c = routes.iter().find(|x| x["stages"].is_array()).unwrap();
+    let c = chained_vendor(&r);
+    assert!(recipe_route(&r, 15, "b", "craft_auction")["proceeds"].is_null());
     assert_eq!(routes[0]["required_character_level"], 10);
     assert_eq!(c["required_character_level"], 20);
     assert_eq!(
@@ -450,10 +483,7 @@ fn chains_craft_disenchant_reuse_drops_then_craft_and_vendor() {
     let mut higher_de = v.clone();
     higher_de["snapshot"]["disenchant"][0]["skill"] = json!(226);
     let higher = report(&higher_de, &Default::default(), 101);
-    assert_eq!(
-        item(&higher, 15)["routes"][1]["required_character_level"],
-        35
-    );
+    assert_eq!(chained_vendor(&higher)["required_character_level"], 35);
     assert_eq!(
         recipe_route(&higher, 12, "r", "craft_disenchant")["required_character_level"],
         35
@@ -461,7 +491,7 @@ fn chains_craft_disenchant_reuse_drops_then_craft_and_vendor() {
     higher_de["snapshot"]["recipe_requirements"]["f"]["skill"] = Value::Null;
     let unknown = report(&higher_de, &Default::default(), 101);
     assert_eq!(
-        item(&unknown, 15)["routes"][1]["required_character_level"],
+        chained_vendor(&unknown)["required_character_level"],
         Value::Null
     );
     let mut gated = v.clone();
@@ -471,18 +501,21 @@ fn chains_craft_disenchant_reuse_drops_then_craft_and_vendor() {
     gated["snapshot"]["recipes"][0]["characters"] = json!([]);
     gated["snapshot"]["character_levels"] = json!({"Ada":35,"Bea":35});
     let gated_report = report(&gated, &Default::default(), 101);
-    let paths = &item(&gated_report, 15)["routes"];
-    assert_eq!(paths[0]["required_character_level"], 10);
-    assert_eq!(paths[1]["required_character_level"], 48);
-    assert_eq!(paths[1]["ready"], false);
-    assert!(paths[1]["stages"][0]["advice"]
+    let path = chained_vendor(&gated_report);
+    assert_eq!(
+        recipe_route(&gated_report, 15, "b", "craft")["required_character_level"],
+        10
+    );
+    assert_eq!(path["required_character_level"], 48);
+    assert_eq!(path["ready"], false);
+    assert!(path["stages"][0]["advice"]
         .as_str()
         .unwrap()
         .contains("reach character level 48"));
     assert!(r["scan_queue"].as_array().unwrap().contains(&json!(10)));
     v["snapshot"]["professions"]["Bea"]["Enchanting"] = 1.into();
     assert_eq!(
-        item(&report(&v, &Default::default(), 101), 15)["routes"][1]["ready"],
+        chained_vendor(&report(&v, &Default::default(), 101))["ready"],
         false
     );
     // Six ore are needed across the entire chain; a partial stack cannot finance it.

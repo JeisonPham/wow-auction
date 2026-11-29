@@ -3,12 +3,41 @@
 // The published market version owns all cached trials. Only the render thread's
 // chosen inputs and the compiled module cross into the reusable calculation worker.
 let trialCache = new Map(), trialWorker, trialRun = 0, displayedTrial;
+const optimalOrders = new Map();
+let orderRenderTimer;
+function orderViewKey(item, route, c) {
+  return JSON.stringify([routeKey(item,route), c.mail && [c.stack,c.post,c.back,c.returns],
+    saved.yieldRanges?.["recipe/" + (route.recipe_id || item.id)], saved.optimizer?.limit ?? 100,
+    saved.optimizer?.budget || "", saved.simulation?.trials ?? 5000, saved.simulation?.volatility ?? 10,
+    saved.simulation?.stockSpread ?? 10]);
+}
+function orderEstimate(item, route, c) {
+  if (!isCraft(route)) return null;
+  return optimalOrders.get(orderViewKey(item,route,c)) ||
+    (typeof Worker === "undefined" ? {error:"Simulation worker unavailable"} : null);
+}
+function storeOrder(key, value) {
+  if (!key || optimalOrders.get(key) === value) return;
+  optimalOrders.set(key,value);
+  if (orderRenderTimer || view() === "market" || $("simulation").open) return;
+  if (routePage) {
+    const row = rows[0];
+    if (!row?.r || orderViewKey(row.i,row.r,calc(row.i,row.r)) !== key) return;
+  }
+  orderRenderTimer = setTimeout(() => {
+    orderRenderTimer = null;
+    if (report && view() !== "market" && !$("simulation").open) render(true);
+  }, 300);
+}
 function trialKey(model, trials, volatility) {
   const y = model.yield;
   // Per-item lots belong to the snapshot. Quantity, source and quote can vary by price basis.
-  return JSON.stringify([trials,volatility,model.optimize || false,model.order || false,model.unitOnly || false,
+  if (model.optimize) return JSON.stringify(["optimal",model.routeId,trials,volatility,model.limit,model.bankroll,model.stockSpread,
+    y.min,y.max,model.settings.mail && [model.settings.stack,model.settings.post,model.settings.back,model.settings.returns]]);
+  return JSON.stringify([model.itemId,trials,volatility,model.optimize || false,model.order || false,model.unitOnly || false,
     model.target,model.limit,model.batch,model.postage,model.proceeds,model.bankroll,model.stockSpread,
-    model.settings,model.destroys,y,model.lines.map(l => [l.id,l.quantity,l.max_stack,l.source,l.unit_cost,l.cost,l.vendor,l.listed_units])]);
+    model.settings,model.destroys,y,
+    model.lines.map(l => [l.id,l.quantity,l.max_stack,l.source,l.unit_cost,l.cost,l.vendor,l.listed_units])]);
 }
 function unitModel(item) {
   return {itemId:item.id,unitOnly:true,batch:1,postage:0,proceeds:null,
@@ -37,6 +66,16 @@ function savedModel(base) {
 function* trialModels() {
   const defaults = {calc:{}};
   const views = Array.from(new Set([saved.opportunities || defaults,saved.professions || defaults]));
+  function* optimal(item, route, c) {
+    const key = orderViewKey(item,route,c);
+    if (!optimalOrders.has(key)) yield {...optimizerModel(item,route,c), summaryKey:key};
+  }
+  if (view() !== "market") {
+    const start = routePage ? 0 : prefs().page * 40;
+    for (const {i,r} of rows.slice(start,start+40)) {
+      if (r && isCraft(r)) yield* optimal(i,r,calc(i,r));
+    }
+  }
   // Process each item once and let the key deduplicate matching settings in the two views.
   for (const item of report.items) {
     if (item.estimate > 0) yield unitModel(item);
@@ -44,7 +83,7 @@ function* trialModels() {
       const c = calc(item,base,preferences);
       const r = pricedRoute(item,base,preferences);
       const order = craftOrderModel(item,r,c);
-      yield {...order,optimize:true};
+      yield* optimal(item,base,c);
       yield {...order,optimize:false};
       const raw = r.forecast ? base : r;
       if (raw.inputs.every(l => Number.isFinite(l.cost) && Number.isFinite(l.unit_cost)))
@@ -56,7 +95,7 @@ function warmTrials(reset = false) {
   const version = ++trialRun;
   trialWorker?.terminate();
   trialWorker = null;
-  if (reset) trialCache = new Map();
+  if (reset) { trialCache = new Map(); optimalOrders.clear(); }
   if (!report || typeof Worker === "undefined") return;
   const jobs = trialModels();
   const trials = saved.simulation?.trials ?? 5000;
@@ -68,20 +107,31 @@ function warmTrials(reset = false) {
       const job = jobs.next();
       if (job.done) { trialWorker?.terminate(); trialWorker = null; return; }
       let model;
-      try { model = savedModel(job.value); } catch { continue; } // Missing listing data.
+      const summaryKey = job.value.summaryKey;
+      try { model = savedModel(job.value); } catch (error) {
+        storeOrder(summaryKey,{error:error.message});
+        continue;
+      }
       const key = trialKey(model,trials,volatility);
-      if (trialCache.has(key)) continue;
+      if (trialCache.has(key)) { storeOrder(summaryKey,trialCache.get(key)); continue; }
       try {
         const module = trialWorker ? undefined : AuctionMath.module;
         const worker = trialWorker ??= new Worker("/price-simulation.js");
         worker.onmessage = ({data}) => {
           if (version !== trialRun) return;
           if (!data.error && !trialCache.has(key)) trialCache.set(key,data.result);
+          storeOrder(summaryKey, data.error ? {error:data.error} : trialCache.get(key));
           schedule();
         };
-        worker.onerror = () => { if (version === trialRun) { worker.terminate(); trialWorker=null; } };
+        worker.onerror = () => { if (version === trialRun) {
+          storeOrder(summaryKey,{error:"Simulation interrupted"});
+          worker.terminate(); trialWorker=null; schedule();
+        } };
         worker.postMessage({module,model,trials,volatility});
-      } catch { trialWorker?.terminate(); trialWorker = null; }
+      } catch {
+        storeOrder(summaryKey,{error:"Simulation worker unavailable"});
+        trialWorker?.terminate(); trialWorker = null; schedule();
+      }
       return;
     } while (performance.now()-start < 8);
     schedule();
@@ -118,7 +168,7 @@ function refreshOpenSimulation() {
   const route = pricedRoute(item,base);
   const c = calc(item,route);
   if (old.order) {
-    const model = {...craftOrderModel(item,route,c),optimize:old.optimize};
+    const model = old.optimize ? optimizerModel(item,route,c) : craftOrderModel(item,route,c);
     openSimulation(item.name,model,[],report.generated_at,true);
   } else {
     const raw = route.forecast ? base : route;

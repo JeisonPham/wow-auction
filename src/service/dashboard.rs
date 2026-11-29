@@ -19,7 +19,7 @@ struct Captured {
 
 fn capture(c: &Config, s: &mut State, previous: Option<(u64, u64)>) -> Result<Option<Captured>> {
     let at = now();
-    s.refresh(c, at);
+    s.refresh(c, at)?;
     let version = (s.generation, at / 3600);
     if Some(version) == previous {
         return Ok(None);

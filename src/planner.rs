@@ -9,17 +9,24 @@ use crate::{
 use serde_json::{json, Value};
 use std::collections::{BTreeMap as Map, BTreeSet as Set};
 
+// Per-item historical unit price as a copper ratio, and the number of sampled hours.
+pub type SaleAverages = Map<u32, (u64, u64, u16)>;
+
 #[derive(Default)]
 struct Quote<'a> {
     name: String,
     item: Option<&'a Item>,
     latest: Option<Observation>,
+    sale_average: Option<(u64, u64, u16)>,
     fresh_price: bool,
     check: Option<&'a Price>,
     market_floor: Option<(u64, u64)>,
     at: Option<u64>,
 }
 impl Quote<'_> {
+    fn sale_price(&self) -> Option<(u64, u64)> {
+        self.sale_average.map(|(p, n, _)| (p, n))
+    }
     fn bound(&self) -> bool {
         self.item
             .is_some_and(|i| matches!(i.binding.as_str(), "Binds when picked up" | "Quest item"))
@@ -92,7 +99,7 @@ impl Quote<'_> {
     fn output(&self, id: u32, quantity: f64) -> Value {
         json!({
             "id": id, "name": self.name, "quantity": quantity,
-            "unit_cost": self.latest.map(Observation::unit), "source": self.basis(),
+            "unit_cost": self.sale_average.map(|(p,n,_)| p as f64 / n as f64), "source": if self.sale_average.is_some() { "7-day moving average" } else { "unpriced" },
         })
     }
     fn line(&self, id: u32, q: u32, craft: bool, pre: bool) -> Value {
@@ -135,17 +142,27 @@ fn finish(mut r: Value, lines: Vec<Value>, out: Option<u64>, outputs_checked: bo
     });
     r
 }
-type Candidate = (i64, u32, Set<u32>);
+struct Candidate {
+    profit: i64,
+    item: u32,
+    scan_ids: Set<u32>,
+    purchases: Vec<u32>,
+}
 fn candidate(list: &mut Vec<Candidate>, id: u32, lines: &[Value], out: Option<u64>, extra: &[u32]) {
     if let Some(p) = profit(out, total(lines)).filter(|n| *n > 0) {
-        let ids: Set<_> = lines
+        let purchases: Vec<_> = lines
             .iter()
             .filter(|l| l["source"] != "vendor")
             .filter_map(|l| l["id"].as_u64().map(|n| n as u32))
-            .chain(extra.iter().copied())
             .collect();
-        if !ids.is_empty() {
-            list.push((p, id, ids))
+        let scan_ids: Set<_> = purchases.iter().chain(extra).copied().collect();
+        if !scan_ids.is_empty() {
+            list.push(Candidate {
+                profit: p,
+                item: id,
+                scan_ids,
+                purchases,
+            })
         }
     }
 }
@@ -157,6 +174,17 @@ pub fn report(
     age: u64,
     now: u64,
 ) -> Value {
+    report_with_sale_averages(region, market, b, feed, age, now, &SaleAverages::new())
+}
+pub fn report_with_sale_averages(
+    region: &str,
+    market: &str,
+    b: Option<&Bundle>,
+    feed: &Feed,
+    age: u64,
+    now: u64,
+    sales: &SaleAverages,
+) -> Value {
     let empty = Snapshot::default();
     let raw = b.map_or(&empty, |b| &b.snapshot);
     plan(
@@ -166,6 +194,7 @@ pub fn report(
         feed,
         &BrokerBook::default(),
         &Prices::default().resolve(b, feed, &BrokerBook::default()),
+        sales,
         age,
         now,
         raw,
@@ -199,6 +228,7 @@ pub fn market_report_with_broker(
         feed,
         broker,
         &Prices::default().resolve(b, feed, broker),
+        &SaleAverages::new(),
         age,
         now,
         |_| None,
@@ -212,6 +242,7 @@ pub(crate) fn market_report_with_prices(
     feed: &Feed,
     broker: &BrokerBook,
     latest: &Prices,
+    sales: &SaleAverages,
     age: u64,
     now: u64,
     market_floor: impl FnMut(u32) -> Option<(u64, u64)>,
@@ -228,6 +259,7 @@ pub(crate) fn market_report_with_prices(
         feed,
         broker,
         latest,
+        sales,
         age,
         now,
         &merged,
@@ -247,6 +279,7 @@ fn plan(
     feed: &Feed,
     broker: &BrokerBook,
     latest: &Prices,
+    sales: &SaleAverages,
     age: u64,
     now: u64,
     s: &Snapshot,
@@ -259,7 +292,13 @@ fn plan(
         obs.estimate_at > 0 && !obs.estimate_prices.is_empty() && obs.estimate_at >= feed.at;
     let est_at = if desktop { obs.estimate_at } else { feed.at };
     let active = fresh(est_at, now, age);
-    let mut ids: Set<_> = s.items.keys().chain(latest.0.keys()).copied().collect();
+    let mut ids: Set<_> = s
+        .items
+        .keys()
+        .chain(latest.0.keys())
+        .chain(sales.keys())
+        .copied()
+        .collect();
     let checks = MarketChecks::new(b, now, age);
     for c in b.into_iter().flat_map(|b| &b.targeted) {
         ids.extend(c.listed_units.keys());
@@ -296,6 +335,10 @@ fn plan(
                 name,
                 item,
                 latest: price,
+                sale_average: sales
+                    .get(&id)
+                    .copied()
+                    .filter(|&(p, n, h)| p > 0 && n > 0 && h >= 3),
                 market_floor: market_floor(id),
                 fresh_price: price.is_some_and(|p| fresh(p.at, now, age)),
                 check,
@@ -344,13 +387,13 @@ fn plan(
                 .map(|(c, _)| c)
                 .collect();
             let (ready, advice) = crate::professions::disenchanter(s, skill);
-            let outputs = |pre| crate::disenchant::proceeds(d, |id| quotes[&id].price(pre));
+            let proceeds = crate::disenchant::proceeds(d, |id| quotes[&id].sale_price());
             let extra: Vec<_> = d.mats.keys().copied().collect();
             candidate(
                 &mut candidates,
                 id,
                 &[q.line(id, 1, false, true)],
-                outputs(true),
+                proceeds,
                 &extra,
             );
             let drops: Vec<_> = d
@@ -361,8 +404,8 @@ fn plan(
             let r = finish(
                 json!({"kind":"disenchant","quantity":1,"name":"Disenchant","ready":ready,"advice":advice,"profession":"Enchanting","requirements":{"skill":skill},"characters":chars,"outputs":drops}),
                 vec![q.line(id, 1, false, false)],
-                outputs(false),
-                extra.iter().all(|id| quotes[id].is_checked()),
+                proceeds,
+                false,
             );
             if (r["profit"].as_i64().unwrap_or(0) > 0 && r["stock"] != "insufficient")
                 || r["proceeds"]
@@ -413,46 +456,43 @@ fn plan(
 
         if transferable {
             // One AH cut and the same sale reserve used for auctioned DE materials.
-            let sell = |pre| -> Option<u64> {
-                let (p, u) = quotes[&recipe.output].price(pre)?;
+            let unit = quotes[&recipe.output].sale_price();
+            let net = unit.and_then(|(p, u)| {
                 (p as u128 * recipe.quantity as u128 * 323 / (u as u128 * 400))
                     .try_into()
                     .ok()
-            };
+            });
             candidate(
                 &mut candidates,
                 recipe.output,
                 &preliminary,
-                sell(true),
+                net,
                 &[recipe.output],
             );
-            if let Some(net) = sell(false) {
-                let mut meta = base.clone();
-                meta["kind"] = "craft_auction".into();
-                meta["net_unit_value"] = quotes[&recipe.output]
-                    .price(false)
-                    .map(|(p, u)| p as f64 / u as f64 * 323.0 / 400.0)
-                    .into();
-                routes.entry(recipe.output).or_default().push(finish(
-                    meta,
-                    current.clone(),
-                    Some(net),
-                    quotes[&recipe.output].is_checked(),
-                ));
-            }
+            let mut meta = base.clone();
+            meta["kind"] = "craft_auction".into();
+            meta["net_unit_value"] = unit
+                .map(|(p, u)| p as f64 / u as f64 * 323.0 / 400.0)
+                .into();
+            routes.entry(recipe.output).or_default().push(finish(
+                meta,
+                current.clone(),
+                net,
+                false,
+            ));
         }
         if let Some((band, skill)) = item.and_then(|i| crate::disenchant::rule(recipe.output, i, s))
         {
             let band = crate::catalog::item_band(band, recipe.output, bundled_de);
-            let sell = |pre| {
-                crate::disenchant::proceeds_for(&band, recipe.quantity, |id| quotes[&id].price(pre))
-            };
+            let proceeds = crate::disenchant::proceeds_for(&band, recipe.quantity, |id| {
+                quotes[&id].sale_price()
+            });
             let extra: Vec<_> = band.mats.keys().copied().collect();
             candidate(
                 &mut candidates,
                 recipe.output,
                 &preliminary,
-                sell(true),
+                proceeds,
                 &extra,
             );
             let drops: Vec<_> = band
@@ -465,19 +505,17 @@ fn plan(
             let mut meta = base;
             meta["kind"] = "craft_disenchant".into();
             meta["net_unit_value"] =
-                crate::disenchant::net_per_piece(&band, |id| quotes[&id].price(false))
+                crate::disenchant::net_per_piece(&band, |id| quotes[&id].sale_price())
                     .and_then(|n| num_traits::ToPrimitive::to_f64(&n))
                     .into();
             meta["ready"] = ready.into();
             meta["advice"] = advice.into();
             meta["enchanting_rank"] = skill.into();
             meta["outputs"] = drops.into();
-            routes.entry(recipe.output).or_default().push(finish(
-                meta,
-                current,
-                sell(false),
-                extra.iter().all(|id| quotes[id].is_checked()),
-            ));
+            routes
+                .entry(recipe.output)
+                .or_default()
+                .push(finish(meta, current, proceeds, false));
         }
         if let Some(path) = sourcing.plan(index) {
             let group = routes.get_mut(&recipe.output).expect("craft route");
@@ -502,7 +540,7 @@ fn plan(
                     direct.clone(),
                     path.inputs.clone(),
                     direct["proceeds"].as_u64(),
-                    extra.iter().all(|id| quotes[id].is_checked()),
+                    extra.is_empty(),
                 );
                 variant["stages"] = json!(path.stages);
                 variant["expected_inputs"] = json!(path.expected);
@@ -562,26 +600,33 @@ fn plan(
             route["timing"] = timing;
         }
     }
-    candidates.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    candidates.sort_by(|a, b| {
+        b.profit
+            .cmp(&a.profit)
+            .then(a.item.cmp(&b.item))
+            .then(a.scan_ids.cmp(&b.scan_ids))
+    });
     let mut queue = Set::new();
-    for (_, _, ids) in candidates {
-        if ids.iter().all(|id| quotes[id].fresh_price)
-            && queue.len() + ids.difference(&queue).count() <= 250
+    let mut queue_at = now;
+    for c in candidates {
+        if c.purchases.iter().all(|id| quotes[id].fresh_price)
+            && queue.len() + c.scan_ids.difference(&queue).count() <= 250
         {
-            queue.extend(ids)
+            // The purchase quotes limit this queue's lifetime. Sale outputs may have only history.
+            for purchase in c.purchases.iter().filter_map(|id| quotes[id].latest) {
+                queue_at = queue_at.min(purchase.at);
+            }
+            queue.extend(c.scan_ids)
         }
     }
-    let queue_at = queue
-        .iter()
-        .filter_map(|id| quotes[id].latest.map(|q| q.at))
-        .min()
-        .unwrap_or(0);
+    let queue_at = if queue.is_empty() { 0 } else { queue_at };
     let items: Vec<_> = quotes
         .into_iter()
         .map(|(id, q)| {
             json!({
                 "id": id, "name": q.name,
                 "estimate": q.latest.map(Observation::unit),
+                "sale_average": q.sale_average.map(|(p,n,h)|json!({"unit":p as f64 / n as f64,"hours":h})),
                 "estimate_at": q.latest.map(|p| p.at),
                 "estimate_source": q.latest.map(|p| p.source.label()),
                 "estimate_stale": q.latest.is_some() && !q.fresh_price,

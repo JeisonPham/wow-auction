@@ -1,6 +1,8 @@
 //! Choose one order before observing the market. Use common market and yield draws across sizes.
 use super::*;
-use crate::simulation::{distribution, quantile, MarketDraws, Random, SaleItem, SaleMarket};
+use crate::simulation::{
+    distribution, quantile, MarketDraws, Random, SaleItem, SaleMarket, Timing,
+};
 use crate::stacks::{self, Lot};
 use std::collections::VecDeque;
 
@@ -136,6 +138,8 @@ struct Order {
     budget: Option<f64>,
     sigma: f64,
     spread: f64,
+    timing: Option<Timing>,
+    base_pieces: u64,
 }
 #[derive(Default, Clone, Copy)]
 struct Trade {
@@ -143,10 +147,26 @@ struct Trade {
     out: f64,
     cost: f64,
     postage: f64,
+    cycle_seconds: f64,
 }
 impl Trade {
     fn profit(&self) -> f64 {
         self.out - self.cost
+    }
+}
+#[derive(Default)]
+struct Moments {
+    mean: f64,
+    m2: f64,
+}
+impl Moments {
+    fn add(&mut self, value: f64, count: u64) {
+        let delta = value - self.mean;
+        self.mean += delta / count as f64;
+        self.m2 += delta * (value - self.mean);
+    }
+    fn std_dev(&self, count: u64) -> f64 {
+        (self.m2.max(0.) / count as f64).sqrt()
     }
 }
 impl Order {
@@ -157,8 +177,8 @@ impl Order {
         self.post * (input_stacks + back) as f64
     }
 
-    // Replaying the same seeds for the chosen size gives its distribution in O(trials + limit)
-    // memory. A smaller cap for the replay preserves draws and exact overbuy costs.
+    // All candidates in one trial share a market. The evaluation pass only needs the
+    // chosen order's cost and finish time.
     fn trial(
         &self,
         seed: u64,
@@ -181,7 +201,9 @@ impl Order {
                     if !safe(sampled_price) {
                         return Err("Sampled buyout exceeds the supported copper range.".into());
                     }
-                    let count = (count as f64 * stock).round() as u64;
+                    // A price tier can thin out. Buying extra copies of a cheap
+                    // listing would assume a restock that the scanner has not seen.
+                    let count = ((count as f64 * stock).round() as u64).min(count);
                     if count > 0 {
                         lots.push([size, sampled_price as u64, count]);
                     }
@@ -219,8 +241,15 @@ impl Order {
             curves.push(Costs::new(lots, need, input.vendor)?);
         }
         let mut pieces = 0;
+        let mut cycle_seconds = 0.;
         for n in 1..=feasible {
-            pieces += rng.pieces(self.min, self.max);
+            let produced = rng.pieces(self.min, self.max);
+            pieces += produced;
+            if selected_only {
+                if let Some(timing) = &self.timing {
+                    cycle_seconds += timing.cycle(produced, self.base_pieces);
+                }
+            }
             if selected_only && n != cap {
                 continue;
             }
@@ -244,6 +273,7 @@ impl Order {
                 out: (unit * pieces as f64).floor(),
                 cost: reagent + postage,
                 postage,
+                cycle_seconds,
             };
             if !safe(trade.cost) || !safe(trade.out) {
                 return Err("Order exceeds the supported copper range.".into());
@@ -283,18 +313,22 @@ pub fn optimize(args: &V) -> Result<V> {
     } else {
         serde_json::from_value(y["saleItems"].clone()).map_err(|e| e.to_string())?
     };
-    // All refreshed auction output prices use the route's normal auction cut and sale reserve.
-    let gross: Option<f64> = sale_items
-        .iter()
-        .map(|i| Some(i.quantity * i.unit_cost?))
-        .sum();
-    let refreshed = (y["refreshSale"] == true && !sale_items.is_empty() && uint(&y["base"]) > 0)
-        .then(|| gross.map(|g| g / num(&y["base"]) * 323. / 400.))
-        .flatten();
-    let unit = refreshed
-        .or_else(|| y["netPerUnit"].as_f64())
-        .filter(|v| v.is_finite() && *v >= 0.)
-        .ok_or("A projected sale value is required for this route.")?;
+    let unit = if y["refreshSale"] == true {
+        let gross: Option<f64> = sale_items
+            .iter()
+            .map(|i| Some(i.quantity * i.unit_cost?))
+            .sum();
+        gross.filter(|_| !sale_items.is_empty() && uint(&y["base"]) > 0)
+            .map(|p| p / num(&y["base"]) * 323. / 400.)
+            .ok_or("Auction sale history needs at least three completed hourly observations per output in the last seven days.")?
+    } else {
+        y["netPerUnit"]
+            .as_f64()
+            .ok_or("A projected sale value is required for this route.")?
+    };
+    if !unit.is_finite() || unit < 0. {
+        return Err("A valid projected sale value is required for this route.".into());
+    }
     let budget = m["bankroll"].as_f64();
     if budget.is_some_and(|v| !safe(v) || v < 0.) {
         return Err("Invalid gold budget.".into());
@@ -314,13 +348,20 @@ pub fn optimize(args: &V) -> Result<V> {
         });
     }
     let c = &m["settings"];
-    let order = Order {
+    let mut order = Order {
         inputs,
         min: min as u32,
         max: max as u32,
         unit,
-        sigma,
-        spread,
+        sigma: 0.,
+        spread: 0.,
+        timing: y["timing"]["repeat_seconds"]
+            .as_f64()
+            .filter(|t| *t >= 0.)
+            .map(|_| serde_json::from_value(y["timing"].clone()))
+            .transpose()
+            .map_err(|e| e.to_string())?,
+        base_pieces: y["base"].as_u64().unwrap_or(min),
         budget,
         sale: SaleMarket::new(y["marketSale"] == true, &sale_items),
         post: if c["mail"] == true {
@@ -337,17 +378,23 @@ pub fn optimize(args: &V) -> Result<V> {
             0
         },
     };
-    let stochastic = min != max
-        || (sigma > 0. && y["marketSale"] == true)
-        || ((sigma > 0. || spread > 0.) && order.inputs.iter().any(|i| !i.lots.is_empty()));
+    // A recommendation must fit the recorded book and budget before simulated
+    // discounts. Use the same exact whole-stack purchase logic.
+    let mut work = 0;
+    let mut observed_cap = 0;
+    order.trial(0, limit, false, &mut work, |n, _| observed_cap = n)?;
+    order.sigma = sigma;
+    order.spread = spread;
+    let stochastic = observed_cap > 0
+        && (min != max
+            || (sigma > 0. && y["marketSale"] == true)
+            || ((sigma > 0. || spread > 0.) && order.inputs.iter().any(|i| !i.lots.is_empty())));
     let runs = if stochastic { trials } else { 1 };
     let mut rng = Random::new(uint(&args[3]));
-    let seeds: Vec<u64> = (0..runs).map(|_| rng.next_seed()).collect();
-    let mut work = 0;
-    let mut sums = vec![0i128; limit as usize + 1];
+    let mut sums = vec![0i128; observed_cap as usize + 1];
     let mut largest = 0;
-    for &seed in &seeds {
-        order.trial(seed, limit, false, &mut work, |n, t| {
+    for _ in 0..runs {
+        order.trial(rng.next_seed(), observed_cap, false, &mut work, |n, t| {
             sums[n as usize] += t.profit() as i128;
             largest = largest.max(n);
         })?;
@@ -361,13 +408,21 @@ pub fn optimize(args: &V) -> Result<V> {
     let mut profits = Vec::with_capacity(trials as usize);
     let (mut filled, mut wins) = (0, 0);
     let mut totals = Trade::default();
-    for &seed in &seeds {
+    let mut returns = Moments::default();
+    let mut rates = Moments::default();
+    let timed = best == 0 || order.timing.is_some();
+    // Evaluate the selected order on fresh markets from the same reproducible stream.
+    for index in 0..runs {
         let mut profit = 0.;
+        let mut hourly = 0.;
         if best != 0 {
-            order.trial(seed, best as u64, true, &mut work, |_, t| {
+            order.trial(rng.next_seed(), best as u64, true, &mut work, |_, t| {
                 filled += 1;
                 wins += u64::from(t.profit() > 0.);
                 profit = t.profit();
+                // Allocate at least one hour to this book. Longer orders occupy their
+                // full production cycle. Skipped orders contribute zero to both moments.
+                hourly = profit * 0.36 / t.cycle_seconds.max(3600.);
                 totals.pieces += t.pieces;
                 totals.out += t.out;
                 totals.cost += t.cost;
@@ -375,6 +430,8 @@ pub fn optimize(args: &V) -> Result<V> {
             })?;
         }
         profits.push(profit);
+        returns.add(profit, index + 1);
+        rates.add(hourly, index + 1);
     }
     if runs == 1 {
         profits.resize(trials as usize, profits[0]);
@@ -384,9 +441,11 @@ pub fn optimize(args: &V) -> Result<V> {
     let mut result = json!({"casts":best, "pieces":totals.pieces as f64/count,
         "minPieces":best as u64*min, "maxPieces":best as u64*max,
         "cost":totals.cost/count,"postage":totals.postage/count,"out":totals.out/count,
-        "profit":sums[best] as f64/runs as f64, "p5":quantile(&profits,0.05),"p95":quantile(&profits,0.95),
+        "profit":returns.mean, "profitStd":returns.std_dev(runs),
+        "hourlyMean": timed.then_some(rates.mean), "hourlyStd": timed.then(||rates.std_dev(runs)),
+        "p5":quantile(&profits,0.05),"p95":quantile(&profits,0.95),
         "fillPercent":100.*filled as f64/runs as f64,"winPercent":100.*wins as f64/runs as f64,
-        "feasible":largest,"trials":trials});
+        "feasible":largest,"observedCap":observed_cap,"trials":trials});
     distribution(&profits, &mut result, "Net profit");
     Ok(result)
 }

@@ -187,3 +187,7 @@ pub(super) fn query(c: &Config, args: &Value) -> Result<Vec<u8>> {
 pub(super) fn archive(c: &Config, ids: &[u64]) -> Result<Value> {
     serde_json::from_slice(&run(c, "archive", &ids)?).map_err(|e| e.to_string())
 }
+
+pub(super) fn sale_averages(c: &Config, hour: u64) -> Result<crate::planner::SaleAverages> {
+    serde_json::from_slice(&run(c, "sale-averages", &hour)?).map_err(|e| e.to_string())
+}

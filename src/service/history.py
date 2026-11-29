@@ -6,6 +6,7 @@ import sqlite3
 from contextlib import closing
 import sys
 import time
+from fractions import Fraction
 
 HOUR = 3600
 KEEP_HOURS = 28 * 24
@@ -137,6 +138,30 @@ def migrate(db):
         db.commit()
 
 
+def sale_averages(db, hour):
+    """One observation per completed UTC hour. Trim both tails of the seven-day window."""
+    result = {}
+    for item, mean, count in db.execute("""
+        WITH ranked AS (
+          SELECT p.item, p.unit,
+                 row_number() OVER (PARTITION BY p.item ORDER BY p.unit, p.hour) AS rank,
+                 count(*) OVER (PARTITION BY p.item) AS n
+          FROM prices p
+          LEFT JOIN depth d ON d.item=p.item AND d.hour=p.hour
+          LEFT JOIN depth coverage ON coverage.item=0 AND coverage.hour=p.hour
+          WHERE p.hour >= ? AND p.hour < ? AND p.unit > 0
+            AND (d.available IS NULL OR d.available > 0)
+            AND (coverage.at IS NULL OR (d.at,d.source) >= (coverage.at,coverage.source))
+        )
+        SELECT item, avg(unit), n FROM ranked
+        WHERE n >= 3 AND rank > max(1,n/10) AND rank <= n-max(1,n/10)
+        GROUP BY item,n
+    """, (hour - 7*24, hour)):
+        price = Fraction(mean).limit_denominator(MAX)
+        result[item] = [price.numerator, price.denominator, count]
+    return result
+
+
 def main():
     mode, path = sys.argv[1:]
     payload = json.load(sys.stdin)
@@ -148,7 +173,12 @@ def main():
             store(db, payload, first)
         else:
             db.execute("BEGIN")
-            data = archive(db, payload, first, end) if mode == "archive" else fetch(db, payload, first, end)
+            if mode == "sale-averages":
+                data = sale_averages(db, payload)
+            elif mode == "archive":
+                data = archive(db, payload, first, end)
+            else:
+                data = fetch(db, payload, first, end)
             json.dump(data, sys.stdout, separators=(",", ":"))
 
 

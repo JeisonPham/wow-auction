@@ -81,7 +81,7 @@ local function describe()
             for _,line in ipairs(caps) do lines[#lines+1]=line end
         else lines[#lines+1]="The batch cannot fund every buy ceiling at this target." end
     end
-    lines[#lines+1]="Auction exits use the lowest ask less 5% cut and 15% reserve. Craft quantities and disenchant returns are projections."
+    lines[#lines+1]="Auction exits use the synced seven-day average less 5% cut and 15% reserve. After the uploader updates, type /reload for this hour’s prices. Craft quantities and disenchant returns are projections."
     details:SetText(table.concat(lines,"\n"))
     details:SetCursorPosition(0)
 end
@@ -169,7 +169,7 @@ local function tick()
         if result.fullAt then text="Full scan "..age(result.fullAt).."  ·  price limit 15m" end
         if W.scanBusy() then text="Scanning auctions…" end
         if selected then
-            text=text..(selected.profit and "  ·  "..age(selected.at) or "  ·  Missing current price or stock")
+            text=text..(selected.profit and "  ·  "..age(selected.at) or "  ·  Missing reagent price, stock or sale history")
         end
         hint:SetText(text)
     end

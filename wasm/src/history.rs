@@ -20,7 +20,14 @@ pub fn best(samples: &[(u64, f64)], highest: bool) -> V {
         .iter_mut()
         .enumerate()
         .filter(|(_, v)| !v.is_empty())
-        .map(|(hour, v)| json!({"hour":hour,"days":v.len(),"value":median(v)}))
+        .map(|(hour, v)| {
+            let mut bin = json!({"hour":hour,"days":v.len(),"value":median(v)});
+            // The median calculation sorted this hour's observations.
+            if v.first() != v.last() {
+                bin["range"] = json!([v.first(), v.last()]);
+            }
+            bin
+        })
         .collect();
     let eligible: Vec<_> = sampled.iter().filter(|b| uint(&b["days"]) >= 3).collect();
     if eligible.len() < 2 {

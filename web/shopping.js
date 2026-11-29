@@ -2,8 +2,8 @@
 
 function indexListings(items) {
   AuctionMath.call("register", items.map(({id, checked_at, lots, listed_units, auctionable,
-    vendor_buy, estimate, purchase_depth}) =>
-    ({id, checked_at, lots, listed_units, auctionable, vendor_buy, estimate, purchase_depth})));
+    vendor_buy, estimate, sale_average, purchase_depth}) =>
+    ({id, checked_at, lots, listed_units, auctionable, vendor_buy, estimate, sale_average, purchase_depth})));
   return new Map(items.map(item => [item.id, item]));
 }
 function itemForPricing(item) {

@@ -102,7 +102,7 @@ fn listing_detail(snapshot: &V) -> V {
     json!({"tiers":tiers, "count":listings,"mean":ratio(value,units as f64), "lowest":tiers.first().map(|r| &r[3])})
 }
 
-fn forecast(id: u64, estimate: &V, r: &V) -> V {
+fn forecast(id: u64, sale_average: &V, r: &V) -> V {
     let qty = &r["quantity"];
     let default_qty = |key: &str| if r[key].is_null() { qty } else { &r[key] };
     let unit = r["net_unit_value"]
@@ -110,7 +110,7 @@ fn forecast(id: u64, estimate: &V, r: &V) -> V {
         .or_else(|| ratio(r["proceeds"].as_f64()?, num(qty)));
     let sale = r["kind"] == "craft_auction";
     let outputs = if sale {
-        json!([{"id":id,"quantity":qty,"unit_cost":estimate}])
+        json!([{"id":id,"quantity":qty,"unit_cost":sale_average}])
     } else {
         json!(rows(&r["outputs"]))
     };
@@ -165,9 +165,9 @@ pub fn dashboard(report: &mut V, mut archive: V) {
         if !item["listing_snapshot"].is_null() {
             item["listing_detail"] = listing_detail(&item["listing_snapshot"]);
         }
-        let estimate = item["estimate"].clone();
+        let sale_average = item["sale_average"]["unit"].clone();
         for r in item["routes"].as_array_mut().into_iter().flatten() {
-            r["screening"] = forecast(id, &estimate, r);
+            r["screening"] = forecast(id, &sale_average, r);
             let mut history = serde_json::Map::new();
             let mut book = serde_json::Map::new();
             let mut add = |item_id: u64, need: u64| {

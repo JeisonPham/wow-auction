@@ -125,26 +125,39 @@ def write_queue(game, q, b):
         or (not ids and (at or end))
     ):
         raise ValueError("Invalid or expired queue")
+    sale_hour = q.get("sale_hour", 0)
+    prices = q.get("sale_prices", {})
+    if (("sale_hour" in q) != ("sale_prices" in q) or type(sale_hour) is not int
+            or not 0 <= sale_hour <= (time.time() + 300) // 3600 or not isinstance(prices, dict)):
+        raise ValueError("Invalid sale price history")
+    values = {}
+    for key, price in prices.items():
+        if (not isinstance(key, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", key)
+                or int(key) > 0xFFFFFFFF or type(price) not in (int, float)
+                or not 0 < price <= 2**53-1):
+            raise ValueError("Invalid historical item price")
+        values[int(key)] = price
+    sales = ",".join(f"[{item}]={values[item]}" for item in sorted(values))
+    record = ('{region="%s",market="%s",generatedAt=%d,expiresAt=%d,items={%s},saleHour=%d,salePrices={%s}}'
+              % (q["region"], q["market"], at, end, ",".join(map(str, ids)), sale_hour, sales))
     dest = addon_path(game) / "Queue.lua"
     with queue_lock(dest):
-        update_queue_file(dest, q, at, end, ids)
+        update_queue_file(dest, q["region"] + "/" + q["market"], record, len(ids))
 
 
-def update_queue_file(dest, q, at, end, ids):
-    # Merge the generated one-line entries so changing characters keeps their queues.
+def update_queue_file(dest, key, record, count):
+    # Read both legacy and current generated entries when merging other markets.
     previous = dest.read_text(encoding="utf-8") if dest.is_file() else ""
-    pattern = r'\{region="([A-Za-z0-9 -]+)",market="([A-Za-z0-9 -]+)",generatedAt=\d+,expiresAt=\d+,items=\{[0-9,]*\}\}'
+    pattern = (r'\{region="([A-Za-z0-9 -]+)",market="([A-Za-z0-9 -]+)",generatedAt=\d+,'
+               r'expiresAt=\d+,items=\{[0-9,]*\}(?:,saleHour=\d+,salePrices=\{[0-9eE.,+=\[\]\-]*\})?\}')
     queues = {entry[1] + "/" + entry[2]: entry[0] for entry in re.finditer(pattern, previous)}
-    key = q["region"] + "/" + q["market"]
-    record = ('{region="%s",market="%s",generatedAt=%d,expiresAt=%d,items={%s}}'
-              % (q["region"], q["market"], at, end, ",".join(map(str, ids))))
     if queues.get(key) == record:
         return
     queues[key] = record
     lines = ['WowAuctionSyncQueues = {'] + [f'  ["{k}"]={v},' for k,v in sorted(queues.items())]
     lines += ['}', 'WowAuctionSyncQueue = WowAuctionSyncQueues["' + key + '"]', '']
     atomic(dest, "\n".join(lines).encode())
-    print(f"Updated queue for {key} ({len(ids)} items). Type /reload in game.", flush=True)
+    print(f"Updated queue for {key} ({count} items). Type /reload in game.", flush=True)
 
 
 def selected_markets(region, market, extra):

@@ -137,26 +137,22 @@ fn shopping_with(book: &mut Book, a: &V) -> V {
     let kind = r["kind"].as_str().unwrap_or("");
     let mut oldest = None;
     let mut observe = |at: u64| oldest = Some(oldest.map_or(at, |t: u64| t.min(at)));
-    let mut ask = |id: u64| {
-        let at = uint(&book.entries.get(&id)?["checked_at"]);
-        let &[size, price, _] = book.prices.get(&id)?.lots.first()?;
-        if at == 0 || at < cutoff {
-            return None;
-        }
-        observe(at);
-        Some(price as f64 / size as f64)
-    };
+    let sale_average = |id: u64| book.entries.get(&id)?["sale_average"]["unit"].as_f64();
     let mut outputs = r["outputs"].clone();
     let qty = num(&r["quantity"]);
     let unit = match kind {
-        "craft_auction" => ask(uint(&item["id"])).map(|p| p * 323. / 400.),
+        "craft_auction" => sale_average(uint(&item["id"])).map(|p| p * 323. / 400.),
         "craft_disenchant" | "disenchant" => {
             let mut gross = (!rows(&outputs).is_empty()).then_some(0.);
             for o in outputs.as_array_mut().into_iter().flatten() {
-                let p = ask(uint(&o["id"]));
+                let p = sale_average(uint(&o["id"]));
                 gross = gross.zip(p).map(|(g, p)| g + p * num(&o["quantity"]));
                 o["unit_cost"] = json!(p);
-                o["source"] = json!(if p.is_some() { "checked" } else { "unpriced" });
+                o["source"] = json!(if p.is_some() {
+                    "7-day moving average"
+                } else {
+                    "unpriced"
+                });
             }
             gross.map(|g| g * 323. / (400. * qty))
         }
@@ -214,7 +210,12 @@ fn shopping_with(book: &mut Book, a: &V) -> V {
     }
     let cost = issue.is_empty().then_some(fixed + auction);
     if issue.is_empty() && !out.is_some_and(safe) {
-        issue = "A current sale value is needed for the output.".into()
+        issue = if matches!(kind, "craft_auction" | "craft_disenchant" | "disenchant") {
+            "Auction sale history needs three completed hourly observations per output."
+        } else {
+            "A vendor sale value is needed for the output."
+        }
+        .into()
     }
     if issue.is_empty() && cost.is_some_and(|v| !safe(v)) {
         issue = "Batch cost exceeds the supported copper range.".into()
@@ -304,6 +305,7 @@ pub fn summary(i: &V, r: &V, c: &V) -> V {
         .as_f64()
         .map(|t| t + (batch - 1.) * num(&timing["repeat_seconds"]));
     let active = timing["active_seconds"].as_f64().map(|t| t * batch);
+    let cycle = timing["repeat_seconds"].as_f64().map(|t| t * batch);
     let shortages: Vec<_> = rows(&r["inputs"])
         .iter()
         .filter_map(|l| {
@@ -322,7 +324,8 @@ pub fn summary(i: &V, r: &V, c: &V) -> V {
             })
         })
         .collect();
-    json!({"postage":postage,"net":net,"cost":cost,"out":out,"active":active,"seconds":seconds,"wait":seconds.zip(active).map(|(s,a)|((s-a)*10.).round().max(0.)/10.),"goldPerHour":net.zip(seconds).and_then(|(n,s)|ratio(n*0.36,s)),"shortages":shortages})
+    json!({"postage":postage,"net":net,"cost":cost,"out":out,"active":active,"seconds":seconds,"wait":seconds.zip(active).map(|(s,a)|((s-a)*10.).round().max(0.)/10.),"goldPerHour":net.zip(seconds).and_then(|(n,s)|ratio(n*0.36,s)),
+        "repeatGoldPerHour":net.zip(cycle).and_then(|(n,s)|ratio(n*0.36,s)),"shortages":shortages})
 }
 pub fn price_route(a: &V) -> V {
     let (i, r, c) = (&a[0], &a[1], &a[2]);

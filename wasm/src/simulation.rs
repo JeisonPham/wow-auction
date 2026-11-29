@@ -46,11 +46,22 @@ struct Yield {
 }
 #[derive(Deserialize, Default)]
 #[serde(default)]
-struct Timing {
+pub(crate) struct Timing {
+    active_seconds: Option<f64>,
     elapsed_seconds: f64,
     repeat_seconds: f64,
     end_de_seconds: f64,
     cooldown_span: f64,
+}
+impl Timing {
+    pub(crate) fn cycle(&self, pieces: u64, base: u64) -> f64 {
+        if self.end_de_seconds > 0. {
+            (self.elapsed_seconds + (pieces as f64 - base as f64) * self.end_de_seconds)
+                .max(self.cooldown_span)
+        } else {
+            self.repeat_seconds
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -60,7 +71,7 @@ pub(crate) struct SaleItem {
     pub unit_cost: Option<f64>,
 }
 
-// A material used on both sides of a route receives one market price in each trial.
+// A material used on both sides of a route shares one price multiplier across its purchase and sale estimates.
 #[derive(Default)]
 pub(crate) struct MarketDraws(Vec<(u64, f64)>);
 impl MarketDraws {
@@ -417,6 +428,9 @@ pub fn simulate(a: &V, forecast: bool) -> Result<V> {
     let auction: Vec<_> = m.lines.iter().filter(|l| l.source != "vendor").collect();
     let (mut costs, mut profits, mut units, mut returns) = (vec![], vec![], vec![], vec![]);
     let (mut wins, mut timed, mut rate) = (0, 0, 0.);
+    let mut repeat_time = 0.;
+    let mut repeat_trials = 0;
+    let mut repeat_rates = Vec::new();
     let sale_market = m
         .output
         .as_ref()
@@ -438,7 +452,8 @@ pub fn simulate(a: &V, forecast: bool) -> Result<V> {
             }
         }
         let mut sale = m.proceeds.unwrap_or(0.);
-        let mut seconds = 0.;
+        let mut cycle = 0.;
+        let mut final_wait = 0.;
         if let Some(y) = &m.output {
             let factor = sale_market
                 .as_ref()
@@ -450,12 +465,13 @@ pub fn simulate(a: &V, forecast: bool) -> Result<V> {
             let de = timing.map_or(0., |t| t.end_de_seconds);
             if let Some(t) = timing {
                 if de == 0. {
-                    seconds = t.elapsed_seconds + (batch - 1.) * t.repeat_seconds
+                    cycle = batch * t.repeat_seconds;
+                    final_wait = t.repeat_seconds - t.elapsed_seconds;
                 }
             }
             let repeats = if y.min == y.max { 1 } else { m.batch };
             let multiplier = m.batch / repeats;
-            for j in 0..repeats {
+            for _ in 0..repeats {
                 let n = rng.pieces(y.min, y.max);
                 pieces += n * multiplier;
                 sale += multiplier as f64
@@ -466,11 +482,9 @@ pub fn simulate(a: &V, forecast: bool) -> Result<V> {
                     };
                 if let Some(t) = timing.filter(|_| de > 0.) {
                     let elapsed = t.elapsed_seconds + (n as f64 - f64::from(y.base)) * de;
-                    let repeat = elapsed.max(t.cooldown_span);
-                    seconds += multiplier as f64 * repeat;
-                    if j + 1 == repeats {
-                        seconds += elapsed - repeat
-                    }
+                    let repeat = t.cycle(n, u64::from(y.base));
+                    cycle += multiplier as f64 * repeat;
+                    final_wait = repeat - elapsed;
                 }
             }
             if let Some(stack) = y.return_stack.filter(|s| *s > 0) {
@@ -484,6 +498,10 @@ pub fn simulate(a: &V, forecast: bool) -> Result<V> {
             return Err("Cost exceeds the supported copper range.".into());
         }
         costs.push(cost);
+        if cycle > 0. {
+            repeat_time += cycle;
+            repeat_trials += 1;
+        }
         if m.proceeds.is_some() {
             copper(sale)?;
             let profit = sale - cost;
@@ -492,25 +510,40 @@ pub fn simulate(a: &V, forecast: bool) -> Result<V> {
             if m.bankroll.is_some() && !m.unit_only {
                 returns.push(if cost > 0. { profit / cost } else { f64::NAN })
             }
+            if !forecast && cycle > 0. {
+                repeat_rates.push(profit * 0.36 / cycle);
+            }
+            let seconds = cycle - final_wait;
             if seconds > 0. {
                 timed += 1;
                 rate += profit * 0.36 / seconds
             }
         }
     }
+    // Long-run throughput weights long and short batches by the time they occupy.
+    let repeat_rate = (repeat_trials == trials && profits.len() == trials)
+        .then(|| profits.iter().sum::<f64>() * 0.36 / repeat_time);
     if forecast {
         let cost = mean(&costs);
         let profit = (!profits.is_empty()).then(|| mean(&profits));
-        let repeat = m
-            .output
-            .as_ref()
-            .and_then(|y| y.timing.as_ref())
-            .map(|t| t.repeat_seconds);
-        return Ok(
-            json!({"cost":cost, "proceeds":profit.map(|p| cost+p), "profit":profit,
+        let mut result = json!({"cost":cost, "proceeds":profit.map(|p| cost+p), "profit":profit,
             "winPercent":profit.map(|_| 100. * wins as f64 / trials as f64),
-            "repeatGoldPerHour":profit.zip(repeat).and_then(|(p, t)| ratio(p*0.36,t))}),
-        );
+            "repeatGoldPerHour":repeat_rate});
+        if let Some(y) = m.output.as_ref() {
+            if let Some(t) = y
+                .timing
+                .as_ref()
+                .filter(|t| t.end_de_seconds > 0. && (y.min != y.base || y.max != y.base))
+            {
+                let extra = (mean(&units) / batch - f64::from(y.base)) * t.end_de_seconds;
+                result["meanTiming"] = json!({
+                    "elapsed_seconds": t.elapsed_seconds + extra,
+                    "active_seconds": t.active_seconds.map(|s| s + extra),
+                    "repeat_seconds": repeat_time / (trials as f64 * batch)
+                });
+            }
+        }
+        return Ok(result);
     }
     let mut out = stats(&mut costs);
     profits.sort_unstable_by(f64::total_cmp);
@@ -537,6 +570,12 @@ pub fn simulate(a: &V, forecast: bool) -> Result<V> {
     ));
     out["profitChance"] = json!((!profits.is_empty()).then(|| wins as f64 / trials as f64));
     out["goldPerHour"] = json!((timed == trials).then(|| rate / trials as f64));
+    out["repeatGoldPerHour"] = json!(repeat_rate);
+    if repeat_rate.is_some() {
+        repeat_rates.sort_unstable_by(f64::total_cmp);
+        out["repeatRateRange"] =
+            json!({"p5":quantile(&repeat_rates,0.05),"p95":quantile(&repeat_rates,0.95)});
+    }
     out["profitPercent"] = json!((!profits.is_empty()).then(|| 100. * wins as f64 / trials as f64));
     out["kelly"] = if returns.is_empty() {
         V::Null

@@ -23,6 +23,11 @@ function craftOrderModel(item, route, settings) {
   };
 }
 
+// The optimizer always uses market books, independently of the batch preview's price basis.
+function optimizerModel(item, route, settings) {
+  return {...craftOrderModel(item,route.baseRoute || route,settings),optimize:true};
+}
+
 function orderInputTable(lines) {
   return lines
     .map((line) => {
@@ -61,28 +66,21 @@ function orderInputTable(lines) {
 function resolveOrderListings(model, show) {
   const lines = model.lines;
   const sales = model.optimize && model.yield.marketSale ? model.yield.saleItems : [];
-  const ids = [...new Set([...lines.filter(line => !line.bound), ...sales].map(line => line.id))];
-  const snapshots = Object.fromEntries(ids.map(id => [id, listingBook.get(id)?.listing_snapshot]));
-  const inputs = lines.map((line) => ({
+  const inputs = lines.map(line => ({
     ...line,
-    snapshot: snapshots[line.id] ?? null,
+    snapshot: line.bound ? null : listingBook.get(line.id)?.listing_snapshot ?? null,
   }));
   if (show) $("sim-inputs").innerHTML = orderInputTable(inputs);
-  if (sales.length) {
-    const observations = [];
-    model.yield.saleItems = sales.map(line => {
-      const entry = listingBook.get(line.id);
-      const snapshot = snapshots[line.id];
-      const useListing = snapshot?.lots.length && (!entry?.estimate || snapshot.observed_at >= (entry.estimate_at ?? 0));
-      const unit = useListing ? AuctionMath.call("lowest", snapshot.lots) : entry?.estimate ?? line.unit_cost ?? null;
-      const source = useListing ? snapshot.source : entry?.estimate_source || "Report";
-      const time = useListing ? snapshot.observed_at : entry?.estimate_at;
-      const stale = useListing ? snapshot.stale : entry?.estimate_stale;
-      observations.push(line.name + " · " + money(unit) + " · " + source + (time ? " · " + timestamp(time) : "") + (stale ? " · Stale" : ""));
-      return {...line, unit_cost: unit};
-    });
+  if (model.optimize && model.yield.marketSale) {
     model.yield.refreshSale = true;
-    if (show) $("sim-sales").textContent = "Auction sale quotes · " + observations.join(" | ");
+    model.yield.saleItems = sales.map(line => ({
+      ...line, unit_cost: listingBook.get(line.id)?.sale_average?.unit ?? null,
+    }));
+    if (show) $("sim-sales").textContent = "Auction sale estimates · " + sales.map(line => {
+      const average = listingBook.get(line.id)?.sale_average;
+      return line.name + " · " + (average ? money(average.unit) + " seven-day moving average (" +
+        average.hours + " sampled hours)" : "Waiting for three completed hourly observations");
+    }).join(" | ");
   }
   const unknown = inputs.filter(
     (line) =>
@@ -171,18 +169,33 @@ function orderResults(result, trials, lines) {
   return html;
 }
 
+function craftCount(order) {
+  return order.casts.toLocaleString() + (order.casts === 1 ? " craft" : " crafts");
+}
+function orderStatus(order) {
+  if (!order) return "Simulating…";
+  if (order.error) return '<span title="' + esc(order.error) + '">Unavailable</span>';
+  return craftCount(order);
+}
 function optimizationResults(result) {
+  const rates = [
+    ["Mean gold/hour", hourly(result.hourlyMean)],
+    ["Gold/hour standard deviation", hourly(result.hourlyStd)],
+    ["Net profit standard deviation", money(result.profitStd)],
+  ];
   if (!result.casts) {
     const reason = result.feasible
       ? "No quantity had a positive average profit across the simulated markets."
+      : result.observedCap === 0 ? "The recorded listings and budget cannot cover one craft."
       : "No simulated market had enough affordable stock for one craft.";
-    return "<h3>Recommended order</h3>" + simulationStats([["Crafts", "0"], ["Expected net profit", money(0)]]) + "<p>" + reason + "</p>";
+    return "<h3>Recommended order</h3>" + simulationStats([["Crafts", "0"], ["Expected net profit", money(0)], ...rates]) + "<p>" + reason + "</p>";
   }
   const units = result.minPieces === result.maxPieces ? result.pieces.toLocaleString()
     : result.pieces.toLocaleString(undefined, {maximumFractionDigits: 2}) + " average (" + result.minPieces.toLocaleString() + "–" + result.maxPieces.toLocaleString() + " possible)";
   return "<h3>Recommended order</h3>" + simulationStats([
     ["Crafts", result.casts.toLocaleString()], ["Finished pieces per filled order", units],
     ["Expected net profit across all trials", money(result.profit)],
+    ...rates,
     ["Middle 90% of net profits", money(result.p5) + " – " + money(result.p95)],
     ["Chance of positive profit", result.winPercent.toFixed(1) + "%"],
     ["Chance of filling within budget", result.fillPercent.toFixed(1) + "%"],

@@ -18,6 +18,7 @@ const ore = {
 const dust = {
   id: 2,
   name: "Dust",
+  sale_average: {unit:2.5,hours:10},
   checked_at: 100,
   lots: [[4, 15, 2]],
   listed_units: 8,
@@ -26,6 +27,7 @@ const vendor = { id: 3, name: "Thread", vendor_buy: 3 };
 const item = {
   id: 4,
   name: "Buckle",
+  sale_average: {unit:50,hours:7},
   vendor_sell: 90,
   checked_at: 100,
   lots: [
@@ -57,16 +59,16 @@ assert.ok(
   q.orders.reduce((sum, o) => sum + o.units * o.cap, 0) + 6 + 4 + 10 <= q.out,
 );
 assert.equal(quote(route, 89).capsReady, false);
-assert.equal(quote({ ...route, kind: "craft_auction" }).out, 80);
+assert.equal(quote({ ...route, kind: "craft_auction" }).out, 40);
 const de = {
   ...route,
   kind: "craft_disenchant",
   quantity: 2,
   outputs: [{ id: 2, quantity: 2.5 }],
 };
-assert.equal(quote(de).out, 7);
+assert.equal(quote(de).out, 5);
 assert.equal(
-  quote({ ...de, outputs: [{ id: 8, quantity: 1 }] }).capsReady,
+  quote({ ...de, outputs: [{ id: 1, quantity: 1 }] }).capsReady,
   false,
 );
 assert.equal(quote(route, 10, 101).profit, null);

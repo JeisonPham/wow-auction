@@ -263,6 +263,17 @@ class HostTests(unittest.TestCase):
         self.stop()
         self.start()
 
+        report = json.loads(self.req("/api/report")[1])
+        item = next(i for i in report["items"] if i["id"] == ore)
+        # A real clock can cross the hour while the test restarts the server.
+        closed = report["generated_at"] // 3600 > now // 3600
+        self.assertAlmostEqual(item["sale_average"]["unit"], 11.2 if closed else 12.6)
+        self.assertEqual(item["sale_average"]["hours"], 7 if closed else 6)
+        self.assertAlmostEqual(item["estimate"], 5.6)
+        queue = json.loads(self.req("/api/scan-queue", token=self.token)[1])
+        self.assertAlmostEqual(queue["sale_prices"][str(ore)], 11.2 if queue["sale_hour"] > now // 3600 else 12.6)
+        self.assertNotIn(str(absent), queue["sale_prices"])
+
         def quote(item, need, floor=0):
             code, data, _ = self.req(f"/api/purchase-quote?item={item}&quantity={need}&floor={floor}")
             self.assertEqual(code, 200, data)
