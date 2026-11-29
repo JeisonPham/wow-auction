@@ -681,6 +681,7 @@ function craftSimulationButton(route) {
 let simulationModel, simulationWorker;
 const defaultSimAssumptions = $("sim-assumptions").textContent;
 function clearSimulation() {
+  waitingTrial = null;
   simulationWorker?.terminate();
   simulationWorker = null;
   $("sim-run").textContent = "Run simulation";
@@ -1095,7 +1096,7 @@ function pricedRoute(i, r, preferences = prefs()) {
   variants.set(preferences, {key, route});
   return route;
 }
-function forecastRoute(item, route, cache = forecastQuotes) {
+function forecastRoute(item, route, cache = forecastQuotes, reuse) {
   const sigma = saved.simulation?.volatility ?? 10;
   const key = "recipe/" + (route.recipe_id || item.id);
   const range = isCraft(route) && saved.yieldRanges?.[key];
@@ -1106,7 +1107,17 @@ function forecastRoute(item, route, cache = forecastQuotes) {
   if (range) Object.assign(output, range);
   const model = {batch: 1, lines: route.inputs, proceeds: route.proceeds, yield: output};
   // Repeatable screening trials keep the table stable when filtering or navigating.
-  const forecast = sigma === 10 && !range && route.screening ? route.screening : AuctionMath.call("forecast", model, 512, sigma, item.id);
+  let forecast = sigma === 10 && (!range || sameYield(range,route)) && route.screening;
+  if (!forecast) {
+    if (!reuse && activeWarmup && report?.simulation_defaults) {
+      // Cold loads can draw the table while custom one-run estimates are queued.
+      return {...route,baseRoute:route,forecast:{},pendingForecast:true,cost:null,proceeds:null,profit:null};
+    }
+    const results = reuse?.cache ?? trialCache;
+    const key = "screen/" + trialKey({...model,itemId:item.id},512,sigma);
+    forecast = results.get(key) || reuse?.previousCache?.get(key) || AuctionMath.call("forecast",model,512,sigma,item.id);
+    results.set(key,forecast);
+  }
   const timing = route.timing && {...route.timing, ...forecast.meanTiming, gold_per_hour: forecast.repeatGoldPerHour};
   const priced = {
     ...route, forecast, baseRoute: route, timing,
@@ -1116,6 +1127,7 @@ function forecastRoute(item, route, cache = forecastQuotes) {
   return priced;
 }
 function basisText(r) {
+  if (r.pendingForecast) return "Preparing the one-run forecast with your saved settings.";
   const sale = r.kind === "craft_auction" || destroys(r) ? " Auction proceeds use the seven-day moving average for each output." : "";
   if (r.forecast) return "Monte Carlo forecast from 512 one-run trials at " + (saved.simulation?.volatility ?? 10) + "% price deviation. Assumes the quoted inputs can be bought." + sale;
   if (r.percentileMode) return "Quantity percentile budgets each reagent at its selected unit price." + sale;

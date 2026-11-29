@@ -139,7 +139,7 @@ const trialResults = [
 ];
 items[0].unit_trial = 0;
 route.trials = {batch:1,order:2,optimal:3};
-let publishTrials = true, workerJobs = 0, holdNextJob, releaseJob;
+let publishTrials = true, cloneSnapshot = false, workerJobs = 0, holdNextJob, releaseJob;
 w.TextEncoder = TextEncoder;
 w.TextDecoder = TextDecoder;
 w.WebAssembly = WebAssembly;
@@ -171,7 +171,7 @@ w.fetch = async (url) => {
       tsm: { count: 43, source: "Desktop AppHelper", observed_at: at },
       blizzard: {enabled: true, total: 19, latest_at: at - 60, last_pull_at: at},
       booty_bay_broker: {total: 2, fresh: 1, latest_at: at - 60},
-      items,
+      items: cloneSnapshot ? structuredClone(items) : items,
     }),
   };
 };
@@ -218,11 +218,10 @@ w.Worker = class {
     this.thread.terminate();
   }
 };
-w.eval(
-  ["web/calculations.js", "web/shopping.js", "web/history.js", "web/supply-demand.js", "web/item.js", "web/route.js", "web/craft-order.js", "web/warm.js", "web/app.js"]
+const dashboardScripts = ["web/calculations.js", "web/shopping.js", "web/history.js", "web/supply-demand.js", "web/item.js", "web/route.js", "web/craft-order.js", "web/warm.js", "web/app.js"]
     .map((file) => fs.readFileSync(file, "utf8"))
-    .join("\n"),
-);
+    .join("\n");
+w.eval(dashboardScripts);
 // jsdom does not load a second document when following a link.
 function visit(href) {
   w.history.pushState(null,"",new URL(href,w.location.href).href);
@@ -769,6 +768,7 @@ async function runSimulation() {
   assert.ok(d.querySelector(".route-report"));
   assert.equal(reportHits,beforeItem);
   // A replacement with saved non-default settings stays out of view until its worker completes.
+  cloneSnapshot = true;
   publishTrials = true;
   holdNextJob = true;
   orderBook[1001] = {...orderBook[1001], available:0, lots:[]};
@@ -784,6 +784,49 @@ async function runSimulation() {
   assert.match(d.querySelector("#sim-result").textContent,/Crafts0/);
   assert.equal(workerJobs,completedJobs,"opening a staged custom result needs no worker");
   dialog.close();
+  // These refreshes have new dashboard responses. Only changed numerical inputs need new trials.
+  async function refreshAndWait() {
+    const hits = reportHits;
+    d.querySelector("#refresh").click();
+    for (let i=0;i<1200;i++) {
+      await wait();
+      if (reportHits > hits && d.querySelector("#connection").textContent === "Connected" &&
+          d.querySelector("#trial-progress").hidden) return;
+    }
+    assert.fail("Saved simulations did not finish");
+  }
+  await refreshAndWait();
+  assert.equal(workerJobs,completedJobs,"an identical market update reuses every completed custom result");
+  // Preserve item ID, recipe, budget and quantity while replacing only a stack buyout.
+  orderBook[1001] = {...orderBook[1001], available:3, lots:[[1,20,3]]};
+  await refreshAndWait();
+  assert.ok(workerJobs>completedJobs);
+  assert.match(estimate(),/Optimal order1 craftExpected order profit4c/);
+  const filledJobs = workerJobs;
+  orderBook = structuredClone(orderBook);
+  await refreshAndWait();
+  assert.equal(workerJobs,filledJobs,"a newly decoded book with equal listings reuses its results");
+  orderBook[1001] = {...orderBook[1001], lots:[[1,21,3]]};
+  await refreshAndWait();
+  assert.ok(workerJobs>filledJobs,"a price change at identical stock must invalidate the optimizer");
+  assert.match(estimate(),/Optimal order1 craftExpected order profit1c/);
+
+  const fresh = new JSDOM(fs.readFileSync("web/index.html","utf8"),{url:"http://localhost/",runScripts:"outside-only"});
+  const cold = fresh.window;
+  try {
+    Object.assign(cold,{TextEncoder,TextDecoder,WebAssembly,Worker:w.Worker,fetch:w.fetch});
+    cold.sessionStorage.wam = JSON.stringify({batchSize:1,optimizer:{limit:2}});
+    releaseJob = null;
+    holdNextJob = true;
+    cold.eval(dashboardScripts);
+    for (let i=0;i<600 && !releaseJob;i++) await wait();
+    assert.ok(releaseJob,"a custom simulation is still pending");
+    assert.equal(cold.document.querySelectorAll("#body>tr").length,40,"cold load displays the market before custom runs finish");
+    assert.match(cold.document.querySelector("#trial-progress").textContent,/Saved simulations/);
+    releaseJob();
+    for (let i=0;i<600 && !cold.document.querySelector("#trial-progress").hidden;i++) await wait();
+    assert.ok(cold.document.querySelector("#trial-progress").hidden);
+  } finally { cold.close(); }
   console.log(
     "Dashboard search, pagination, profit filters, routes, batch shortage, postage, clipboard and offline retention passed",
   );

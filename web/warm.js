@@ -3,7 +3,7 @@
 // The published market version owns all cached trials. Only the render thread's
 // chosen inputs and the compiled module cross into the reusable calculation worker.
 let trialCache = new Map(), optimalOrders = new Map(), displayedTrial;
-let activeWarmup, stagedWarmup;
+let activeWarmup, stagedWarmup, progressOwner, waitingTrial;
 let orderRenderTimer, warmingSettings;
 
 function publishedResult(slot, snapshot) {
@@ -66,15 +66,35 @@ function storeOrder(key, value) {
     if (report && view() !== "market" && !$("simulation").open) render(true);
   }, 300);
 }
+// A listing snapshot is immutable. Compare each book once and share a small key
+// across all recipes that buy it, including matching books from the previous update.
+const lotVersions = new WeakMap();
+let nextLotVersion = 0;
+function lotVersion(id, lots) {
+  if (!lots?.length) return 0;
+  if (lotVersions.has(lots)) return lotVersions.get(lots);
+  const old = listingBook.get(id)?.listing_snapshot?.lots;
+  const matches = lotVersions.has(old) && old.length === lots.length &&
+    lots.every(([size,buyout,count],n) => old[n][0] === size && old[n][1] === buyout && old[n][2] === count);
+  const version = matches ? lotVersions.get(old) : ++nextLotVersion;
+  lotVersions.set(lots,version);
+  return version;
+}
 function trialKey(model, trials, volatility) {
+  // Keys include all numerical inputs, including the actual auction book. This lets a
+  // market update reuse a seeded result without using an old price, stock or budget.
   const y = model.yield;
-  // Per-item lots belong to the snapshot. Quantity, source and quote can vary by price basis.
-  if (model.optimize) return JSON.stringify(["optimal",model.routeId,trials,volatility,model.limit,model.bankroll,model.stockSpread,
-    y.min,y.max,model.settings.mail && [model.settings.stack,model.settings.post,model.settings.back,model.settings.returns]]);
-  return JSON.stringify([model.itemId,trials,volatility,model.optimize || false,model.order || false,model.unitOnly || false,
-    model.target,model.limit,model.batch,model.postage,model.proceeds,model.bankroll,model.stockSpread,
-    model.settings,model.destroys,y,
-    model.lines.map(l => [l.id,l.quantity,l.max_stack,l.source,l.unit_cost,l.cost,l.vendor,l.listed_units])]);
+  const seed = [model.itemId,trials,volatility];
+  if (model.order) {
+    const inputs = model.lines.map(l => [l.id,l.quantity,l.vendor,lotVersion(l.id,l.lots),model.optimize && l.max_stack]);
+    if (!model.optimize)
+      return JSON.stringify(["target",seed,model.target,model.stockSpread,y.base,y.min,y.max,inputs]);
+    const c = model.settings;
+    return JSON.stringify(["optimal",seed,model.limit,model.bankroll,model.stockSpread,model.destroys,
+      y,c.mail && [c.post,c.back,c.returns],inputs]);
+  }
+  return JSON.stringify([model.unitOnly ? "unit" : "batch",seed,model.batch,model.postage,model.proceeds,
+    model.bankroll,y,model.lines.map(l => [l.id,l.quantity,l.source,l.unit_cost,l.cost,l.listed_units])]);
 }
 function unitModel(item) {
   return {itemId:item.id,unitOnly:true,batch:1,postage:0,proceeds:null,
@@ -107,23 +127,43 @@ function trialSettingsKey() {
 function needsCustomTrials(snapshot) {
   const d = snapshot.simulation_defaults;
   if (!d) return true;
-  return !defaultTrials(snapshot,saved.simulation?.trials ?? 5000,saved.simulation?.volatility ?? 10) ||
-    (saved.simulation?.stockSpread ?? 10) !== d.stockSpread || !!saved.simulation?.gold ||
-    (saved.optimizer?.limit ?? 100) !== d.limit || !!saved.optimizer?.budget ||
-    saved.batchSize !== 1 || Object.keys(saved.yieldRanges || {}).length > 0 || Object.keys(saved.orderTargets || {}).length > 0 ||
-    [saved.opportunities,saved.professions].some(p => ["listings","percentile"].includes(p?.pricing) ||
-      Object.keys(p?.calc || {}).length > 0);
+  if (!defaultTrials(snapshot,saved.simulation?.trials ?? 5000,saved.simulation?.volatility ?? 10) ||
+      (saved.simulation?.stockSpread ?? 10) !== d.stockSpread || saved.simulation?.gold ||
+      (saved.optimizer?.limit ?? 100) !== d.limit || saved.optimizer?.budget || saved.batchSize !== 1 ||
+      [saved.opportunities,saved.professions].some(p => ["listings","percentile"].includes(p?.pricing) ||
+        Object.values(p?.calc || {}).some(c => c?.mail || (validBatch(c?.batch) && c.batch !== 1)))) return true;
+  if (!Object.keys(saved.yieldRanges || {}).length && !Object.keys(saved.orderTargets || {}).length) return false;
+  return snapshot.items.some(item => item.routes.some(r => {
+    if (!isCraft(r)) return false;
+    const key = "recipe/" + (r.recipe_id || item.id);
+    const target = saved.orderTargets?.[key], range = saved.yieldRanges?.[key];
+    return (target != null && target !== AuctionMath.scalar.default_target(r.quantity,1)) || (range && !sameYield(range,r));
+  }));
 }
-function* trialModels(snapshot, book, engine, orders, forecasts) {
-  const defaults = {calc:{}};
-  const views = Array.from(new Set([saved.opportunities || defaults,saved.professions || defaults]));
-  for (const item of snapshot.items) {
+function* prioritizedItems(snapshot, book) {
+  const first = new Set();
+  if (routePage?.item) first.add(routePage.item);
+  if (simulationModel?.itemId) first.add(simulationModel.itemId);
+  const start = (prefs().page || 0) * 40;
+  for (const {i} of rows.slice(start,start+40)) first.add(i.id);
+  for (const id of first) if (book.has(id)) yield book.get(id);
+  for (const item of snapshot.items) if (!first.has(item.id)) yield item;
+}
+function* trialModels(snapshot, book, engine, orders, forecasts, reuse) {
+  const views = new Map();
+  for (const p of [saved.opportunities,saved.professions]) {
+    const prefs = p || {calc:{}};
+    views.set(JSON.stringify([prefs.pricing || "forecast",prefs.floor || "0",prefs.calc]),prefs);
+  }
+  for (const item of prioritizedItems(snapshot,book)) {
     if (item.estimate > 0) yield unitModel(item);
     for (const base of item.routes) {
-      if ((saved.simulation?.volatility ?? 10) !== 10 || saved.yieldRanges?.["recipe/" + (base.recipe_id || item.id)])
-        forecastRoute(item,base,forecasts);
+      if ((saved.simulation?.volatility ?? 10) !== 10 || saved.yieldRanges?.["recipe/" + (base.recipe_id || item.id)]) {
+        forecastRoute(item,base,forecasts,reuse);
+        yield null; // Even a long sequence of screening-only routes must yield the main thread.
+      }
       if (!isCraft(base)) continue;
-      for (const p of views) {
+      for (const p of views.values()) {
         const c = calc(item,base,p);
         const key = orderViewKey(item,base,c);
         if (!publishedOptimal(item,base,c,snapshot) && !orders.has(key))
@@ -141,68 +181,118 @@ function* trialModels(snapshot, book, engine, orders, forecasts) {
 }
 
 // An incoming version owns its own caches and order book. Only a completed stage is installed.
-function runTrials(snapshot, book, engine, cache, orders, forecasts, visible) {
-  const jobs = trialModels(snapshot,book,engine,orders,forecasts);
+function runTrials(snapshot, book, engine, cache, orders, forecasts, visible, previousCache) {
+  const jobs = trialModels(snapshot,book,engine,orders,forecasts,{cache,previousCache});
   const trials = saved.simulation?.trials ?? 5000;
   const volatility = saved.simulation?.volatility ?? 10;
-  let worker, stopped = false, finish, fail;
+  const limit = Math.max(1,Math.min(3,(navigator.hardwareConcurrency || 2)-1));
+  const idle = [], workers = new Set(), pending = new Map();
+  let stopped = false, exhausted = false, scheduled = false, finish, fail;
   const done = new Promise((resolve,reject) => { finish = resolve; fail = reject; });
-  function stop(completed = false) {
+  let calculated = 0, reused = 0, lastUpdate = -Infinity;
+  const owner = progressOwner = {};
+  function progress() {
+    if (progressOwner !== owner || performance.now()-lastUpdate < 500) return;
+    lastUpdate = performance.now();
+    $("trial-progress").hidden = false;
+    $("trial-progress").textContent = "Saved simulations · " + calculated.toLocaleString() + " calculated · " + reused.toLocaleString() + " reused";
+  }
+  function closeWorkers() {
     stopped = true;
-    worker?.terminate();
+    for (const worker of workers) worker.terminate();
+    workers.clear();
+    if (progressOwner === owner) $("trial-progress").hidden = true;
+  }
+  function stop(completed = false) {
+    closeWorkers();
     finish(completed);
   }
   function recordOrder(key, result) {
     if (visible) storeOrder(key,result);
     else if (key) orders.set(key,result);
   }
-  function next() {
-    if (stopped) return;
-    const start = performance.now();
-    do {
-      const job = jobs.next();
-      if (job.done) { stop(true); return; }
-      const summaryKey = job.value.summaryKey;
-      let model;
-      try { model = savedModel(job.value,book); } catch (error) {
-        recordOrder(summaryKey,{error:error.message}); continue;
+  function dispatch(key, model, summaryKey) {
+    const subscribers = new Set([summaryKey]);
+    pending.set(key,subscribers);
+    let worker;
+    function complete(result, cacheable = true) {
+      if (stopped) return;
+      pending.delete(key);
+      if (cacheable) cache.set(key,result);
+      for (const order of subscribers) recordOrder(order,result);
+      calculated++;
+      if (visible && waitingTrial === key) {
+        waitingTrial = null;
+        displayedTrial = key;
+        showSimulationResults(result,trials);
       }
-      if (publishedTrial(model,trials,volatility,snapshot,book)) continue;
-      const key = trialKey(model,trials,volatility);
-      if (cache.has(key)) { recordOrder(summaryKey,cache.get(key)); continue; }
-      function complete(result) {
+      // Worker replies already yield to the UI. Keep the pool fed between scheduled chunks.
+      advance();
+    }
+    function discardWorker() {
+      if (worker) { workers.delete(worker); worker.terminate(); }
+    }
+    try {
+      worker = idle.pop();
+      const module = worker ? undefined : AuctionMath.module;
+      if (!worker) { worker = new Worker("/price-simulation.js"); workers.add(worker); }
+      worker.onmessage = ({data}) => {
         if (stopped) return;
-        cache.set(key,result);
-        recordOrder(summaryKey,result);
-        schedule();
-      }
-      try {
-        const module = worker ? undefined : AuctionMath.module;
-        worker ??= new Worker("/price-simulation.js");
-        worker.onmessage = ({data}) => complete(data.error ? {error:data.error} : data.result);
-        worker.onerror = () => {
-          worker.terminate(); worker = null;
-          complete({error:"Simulation interrupted"});
-        };
-        worker.postMessage({module,model,trials,volatility});
-      } catch {
-        worker?.terminate(); worker = null;
-        complete({error:"Simulation worker unavailable"});
-      }
-      return;
-    } while (performance.now()-start < 8);
-    schedule();
+        idle.push(worker);
+        complete(data.error ? {error:data.error} : data.result);
+      };
+      worker.onerror = () => {
+        if (stopped) return;
+        discardWorker();
+        complete({error:"Simulation interrupted"},false);
+      };
+      worker.postMessage({module,model,trials,volatility});
+    } catch {
+      discardWorker();
+      setTimeout(() => complete({error:"Simulation worker unavailable"},false),0);
+    }
   }
   function advance() {
-    try { next(); } catch (error) {
-      stopped = true;
-      worker?.terminate();
+    if (stopped) return;
+    try {
+      const start = performance.now();
+      progress();
+      while (!exhausted && pending.size < limit && performance.now()-start < 8) {
+        const job = jobs.next();
+        if (job.done) { exhausted = true; break; }
+        if (!job.value) continue;
+        const summaryKey = job.value.summaryKey;
+        let model;
+        try { model = savedModel(job.value,book); } catch (error) {
+          recordOrder(summaryKey,{error:error.message}); continue;
+        }
+        if (publishedTrial(model,trials,volatility,snapshot,book)) continue;
+        const key = trialKey(model,trials,volatility);
+        if (cache.has(key)) { recordOrder(summaryKey,cache.get(key)); continue; }
+        const prior = previousCache?.get(key);
+        if (prior) {
+          cache.set(key,prior);
+          recordOrder(summaryKey,prior);
+          reused++;
+        } else if (pending.has(key)) {
+          pending.get(key).add(summaryKey);
+        } else {
+          dispatch(key,model,summaryKey);
+        }
+      }
+      if (exhausted && !pending.size) stop(true);
+      else if (!exhausted && pending.size < limit) schedule();
+    } catch (error) {
+      closeWorkers();
       fail(error);
     }
   }
   function schedule() {
-    if (window.requestIdleCallback) window.requestIdleCallback(advance,{timeout:150});
-    else setTimeout(advance,0);
+    if (scheduled) return;
+    scheduled = true;
+    const next = () => { scheduled = false; advance(); };
+    if (window.requestIdleCallback) window.requestIdleCallback(next,{timeout:100});
+    else setTimeout(next,0);
   }
   schedule();
   return {stop,done};
@@ -214,20 +304,28 @@ function warmTrials() {
   warmingSettings = settings;
   activeWarmup?.stop();
   if (typeof Worker !== "undefined" && needsCustomTrials(report)) {
-    activeWarmup = runTrials(report,listingBook,AuctionMath,trialCache,optimalOrders,forecastQuotes,true);
-    activeWarmup.done.catch(error => { $("connection").textContent = "Simulation preparation failed. " + error.message; });
+    const job = activeWarmup = runTrials(report,listingBook,AuctionMath,trialCache,optimalOrders,forecastQuotes,true);
+    job.done.then(completed => {
+      if (activeWarmup !== job) return;
+      activeWarmup = null;
+      if (completed && view() !== "market" && !$("simulation").open) render(true);
+    },error => {
+      if (activeWarmup === job) activeWarmup = null;
+      $("connection").textContent = "Simulation preparation failed. " + error.message;
+    });
   }
 }
 async function prepareSnapshot(next) {
   // Older servers without published simulations continue to use the live background worker.
   for (;;) {
     const settings = trialSettingsKey(), cache = new Map(), orders = new Map(), forecasts = new WeakMap();
-    if (!next.simulation_defaults || typeof Worker === "undefined" || !needsCustomTrials(next))
-      return {cache,orders,forecasts,settings:next.simulation_defaults ? settings : undefined};
+    // Paint the first server snapshot immediately, even when this tab has saved overrides.
+    if (!report || !next.simulation_defaults || typeof Worker === "undefined" || !needsCustomTrials(next))
+      return {cache,orders,forecasts,settings:report && next.simulation_defaults ? settings : undefined};
     const engine = AuctionMath.fork();
     const book = indexListings(next.items,engine);
     $("connection").textContent = "Preparing saved simulations…";
-    const job = runTrials(next,book,engine,cache,orders,forecasts,false);
+    const job = runTrials(next,book,engine,cache,orders,forecasts,false,trialCache);
     stagedWarmup = {...job,settings};
     let complete;
     try { complete = await job.done; } finally { stagedWarmup = null; }
@@ -246,6 +344,8 @@ function showPreparedTrial(base) {
   if (result) {
     showSimulationResults(result,trials);
     displayedTrial = key;
+  } else {
+    waitingTrial = key;
   }
 }
 
