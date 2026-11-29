@@ -4,6 +4,7 @@ import gzip
 import json
 import os
 import secrets
+from statistics import median
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,7 @@ class HostTests(unittest.TestCase):
             WOW_UPLOAD_TOKEN=self.token,
             WOW_TSM_PUBLIC="0",
             WOW_MARKETS="",
+            WOW_SALE_HORIZON_HOURS="6",
             WOW_DATA_DIR=self.temp.name,
             WOW_REGION="Forever-US",
             WOW_MARKET="Normal-Alliance",
@@ -239,7 +241,7 @@ class HostTests(unittest.TestCase):
             self.req("/api/report", headers={"If-None-Match": headers["ETag"]})[0], 304
         )
         self.assertEqual(self.req("/api/report", method="HEAD")[:2], (200, b""))
-        cached = Path(self.temp.name) / "prepared-dashboard-v1-Forever-US-Normal-Alliance.json.gz"
+        cached = Path(self.temp.name) / "prepared-dashboard-v2-Forever-US-Normal-Alliance-6h.json.gz"
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             if cached.exists() and json.loads(gzip.decompress(cached.read_bytes()))["upload_revision"] == bundle["revision"]:
@@ -257,6 +259,46 @@ class HostTests(unittest.TestCase):
             json.loads(self.req("/api/scan-queue", token=self.token)[1])["items"],
             r["scan_queue"],
         )
+
+    def test_calibrated_sale_forecast_reaches_dashboard_and_game_queue(self):
+        self.stop()
+        self.start(WOW_SALE_HORIZON_HOURS="3")
+        hour = int(time.time()) // 3600
+        ore, output = 880001, 880002
+        captures = []
+        for i in range(48):
+            at = (hour-48+i)*3600
+            quotes = {ore: 65, output: 120 if (i//6)%2 == 0 else 60}
+            prices = {item: dict(total_buyout=unit*6,units=6,auctions=6,
+                                 lots=[[1,unit,6]],observed_at=at) for item,unit in quotes.items()}
+            captures.append(dict(captured_at=at,prices=prices,listed_units={ore:6,output:6}))
+        bundle = dict(version=1,revision=1,region="Forever-US",market="Normal-Alliance",
+                      snapshot=dict(items={output:dict(name="Test craft",binding="Unbound")},
+                                    recipes=[dict(id="test-craft",name="Test craft",output=output,quantity=1,mats=[[ore,1]])]),
+                      targeted=captures)
+        self.assertEqual(self.req("/api/scans",gzip.compress(json.dumps(bundle).encode()),self.token,
+                                  headers={"Content-Type":"application/gzip"})[0],202)
+        until = time.monotonic()+45
+        while time.monotonic()<until:
+            code,body,_ = self.req("/api/dashboard",headers={"Accept-Encoding":"gzip"})
+            if code==200:
+                snapshot = json.loads(gzip.decompress(body))
+                if snapshot["upload_revision"]==1:
+                    break
+            time.sleep(.1)
+        else:
+            self.fail("Updated forecast missing from dashboard")
+        item = next(i for i in snapshot["items"] if i["id"]==output)
+        forecast = item["sale_average"]
+        self.assertEqual((forecast["pairs"],forecast["horizon_hours"]),(43,3))
+        self.assertGreater(forecast["spread_pct"],0)
+        self.assertEqual(len(forecast["scores"]),5)
+        route = next(r for r in item["routes"] if r["kind"]=="craft_auction")
+        self.assertEqual(route["forecast_accuracy"]["hours"],43)
+        self.assertGreater(sum(route["forecast_accuracy"]["losses"]),0)
+        self.assertIn("casts",snapshot["trial_results"][route["trials"]["optimal"]])
+        queue = json.loads(self.req("/api/scan-queue",token=self.token)[1])
+        self.assertAlmostEqual(queue["sale_prices"][str(output)],forecast["unit"])
 
     def test_purchase_depth_and_hourly_history_without_dashboard_requests(self):
         now = int(time.time())
@@ -288,13 +330,26 @@ class HostTests(unittest.TestCase):
 
         report = json.loads(self.req("/api/report")[1])
         item = next(i for i in report["items"] if i["id"] == ore)
-        # A real clock can cross the hour while the test restarts the server.
-        closed = report["generated_at"] // 3600 > now // 3600
-        self.assertAlmostEqual(item["sale_average"]["unit"], 11.2 if closed else 12.6)
-        self.assertEqual(item["sale_average"]["hours"], 7 if closed else 6)
+        # Six sparse completed quotes, without a pair exactly six hours apart.
+        def expected(through):
+            observations = [(day//3600 + 24*d + h, p) for d in range(3)
+                            for h,p in [(8,5.6),(18,19.6)]]
+            if through > now//3600:
+                observations.append((now//3600,5.6))
+            estimate = 5.6
+            for i in range(3,len(observations)):
+                center = median(p for _,p in observations[i-2:i+1])
+                retention = .5 ** ((observations[i][0]-observations[i-1][0])/6)
+                estimate = retention * estimate + (1-retention) * center
+            return estimate, len(observations)
+        forecast = item["sale_average"]
+        unit,count = expected(report["generated_at"]//3600)
+        self.assertAlmostEqual(forecast["unit"], unit)
+        self.assertEqual((forecast["hours"],forecast["half_life_hours"],forecast["pairs"]), (count,6,0))
+        self.assertIsNone(forecast["spread_pct"])
         self.assertAlmostEqual(item["estimate"], 5.6)
         queue = json.loads(self.req("/api/scan-queue", token=self.token)[1])
-        self.assertAlmostEqual(queue["sale_prices"][str(ore)], 11.2 if queue["sale_hour"] > now // 3600 else 12.6)
+        self.assertAlmostEqual(queue["sale_prices"][str(ore)], expected(queue["sale_hour"])[0])
         self.assertNotIn(str(absent), queue["sale_prices"])
 
         def quote(item, need, floor=0):

@@ -1,4 +1,5 @@
 //! Shared numeric model for published dashboard views and custom browser quantities.
+mod accuracy;
 #[cfg(not(target_arch = "wasm32"))]
 mod trials;
 #[cfg(not(target_arch = "wasm32"))]
@@ -115,7 +116,7 @@ fn batch_model(id: u64, sale_average: &V, r: &V) -> V {
         .or_else(|| ratio(r["proceeds"].as_f64()?, num(qty)));
     let sale = r["kind"] == "craft_auction";
     let outputs = if sale {
-        json!([{"id":id,"quantity":qty,"unit_cost":sale_average}])
+        json!([{"id":id,"quantity":qty,"unit_cost":sale_average["unit"],"spread_pct":sale_average["spread_pct"]}])
     } else {
         json!(rows(&r["outputs"]))
     };
@@ -137,6 +138,9 @@ pub fn dashboard(report: &mut V, mut archive: V) {
     let blank_calendar = calendar(&V::Null, &covered);
     let day = num(&report["prepared_at"]) * 1000.;
     let mut quotes = HashMap::new();
+    let mut replays = accuracy::Replays::default();
+    let closed_hour = uint(&report["prepared_at"]) / 3600;
+    let horizon = uint(&report["sale_horizon_hours"]);
     let items = report["items"].as_array_mut().unwrap();
     let vendors: HashMap<_, _> = items
         .iter()
@@ -174,7 +178,7 @@ pub fn dashboard(report: &mut V, mut archive: V) {
         if !item["listing_snapshot"].is_null() {
             item["listing_detail"] = listing_detail(&item["listing_snapshot"]);
         }
-        let sale_average = item["sale_average"]["unit"].clone();
+        let sale_average = item["sale_average"].clone();
         for r in item["routes"].as_array_mut().into_iter().flatten() {
             r["screening"] = forecast(id, &sale_average, r);
             let mut history = serde_json::Map::new();
@@ -220,8 +224,18 @@ pub fn dashboard(report: &mut V, mut archive: V) {
                 add(uint(&l["id"]), uint(&l["quantity"]));
             }
             let meta = json!({"kind":r["kind"],"inputs":r["inputs"],"outputs":r["outputs"],"quantity":r["quantity"],"proceeds":r["proceeds"]});
-            r["hourly_profile"] =
-                history::profile(&json!([{"id":id},meta,1,{"items":history},book,0]));
+            let mut checks = replays.route(id, r, &data, closed_hour, horizon);
+            r["hourly_profile"] = history::profile_with_costs(
+                &json!([{"id":id},meta,1,{"items":history},book,0]),
+                |time, cost| {
+                    if let Some(test) = &mut checks {
+                        test.observe(time / 3600, cost);
+                    }
+                },
+            );
+            if let Some(test) = checks.filter(|test| test.hours > 0) {
+                r["forecast_accuracy"] = json!({"hours":test.hours,"profitable":test.profitable,"losses":test.losses,"horizon":horizon});
+            }
         }
     }
     for item in items {

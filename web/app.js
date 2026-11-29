@@ -707,7 +707,7 @@ function craftYield(item, route, c) {
       (route.proceeds == null ? null : AuctionMath.scalar.unit_value(route.proceeds, route.quantity)),
     marketSale: route.kind === "craft_auction" || destroys(route),
     saleItems: route.kind === "craft_auction"
-      ? [{id: item.id, name: item.name, quantity: route.quantity, unit_cost: item.sale_average?.unit ?? null}]
+      ? [{id: item.id, name: item.name, quantity: route.quantity, unit_cost: item.sale_average?.unit ?? null, spread_pct:item.sale_average?.spread_pct ?? null}]
       : (route.outputs || []),
     timing: route.timing,
     returnStack:
@@ -738,7 +738,7 @@ function openSimulation(name, model, shortages, at, preserveDraft = false) {
       model.yield.min +
       "–" +
       model.yield.max +
-      " pieces per final craft. Each cast rolls independently with equal odds for each whole number. Auction sale prices vary with the price deviation. Vendor prices are fixed." +
+      " pieces per final craft. Each cast rolls independently with equal odds for each whole number. Auction sale prices use each output’s historical forecast error when available. Vendor prices are fixed." +
       (model.chained
         ? " Intermediate steps follow the displayed production plan."
         : "") +
@@ -768,7 +768,7 @@ function openSimulation(name, model, shortages, at, preserveDraft = false) {
     : ["Item", "Quantity", "Quote per unit", "Source"]).map(label => "<th>" + label + "</th>").join("");
   $("sim-sales").textContent = "";
   $("sim-assumptions").textContent = model.optimize
-    ? "Each trial prices the entire order. Auction sale prices vary around the seven-day moving average of completed hourly observations. Vendor prices are fixed. Unfilled orders earn zero and filled orders assume the output sells. Gold/hour counts this order once over at least one hour, including its crafting time and cooldowns."
+    ? "Each trial prices the entire order. Auction sale prices vary around the smoothed hourly forecast. The default 10% setting uses each output’s measured spread, or 10% with limited history. Changing the setting scales the measured spread proportionally. Vendor prices are fixed. Unfilled orders earn zero and filled orders assume the output sells. Gold/hour counts this order once over at least one hour, including its crafting time and cooldowns."
     : model.order
     ? "Prices and listed stack counts vary independently around the last recorded in-game or Blizzard snapshot. Older observations are marked Stale. Each reagent gets its own normal price and stock draws. Purchases use whole stacks, cheapest per unit first, and can use a vendor at a fixed price. Reagent cost excludes postage."
     : defaultSimAssumptions;
@@ -1132,7 +1132,7 @@ function forecastRoute(item, route, cache = forecastQuotes, reuse) {
 }
 function basisText(r) {
   if (r.pendingForecast) return "Preparing the one-run forecast with your saved settings.";
-  const sale = r.kind === "craft_auction" || destroys(r) ? " Auction proceeds use the seven-day moving average for each output." : "";
+  const sale = r.kind === "craft_auction" || destroys(r) ? " Auction proceeds use each output’s smoothed hourly forecast." : "";
   if (r.forecast) return "Monte Carlo forecast from 512 one-run trials at " + (saved.simulation?.volatility ?? 10) + "% price deviation. Assumes the quoted inputs can be bought." + sale;
   if (r.percentileMode) return "Quantity percentile budgets each reagent at its selected unit price." + sale;
   return (r.shopping ? "Current reagent listing prices for this batch." : "Latest available reagent prices. In-game prices are unit-weighted averages.") + sale;

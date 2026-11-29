@@ -29,6 +29,7 @@ struct Config {
     region: String,
     market: String,
     age: u64,
+    sale_horizon: u64,
     public: bool,
     blizzard_enabled: bool,
     broker_urls: Vec<String>,
@@ -60,6 +61,11 @@ fn config() -> Result<Config> {
         age: env_or("WOW_MAX_AGE_SECONDS", "21600")
             .parse()
             .map_err(|_| "invalid max age")?,
+        sale_horizon: env_or("WOW_SALE_HORIZON_HOURS", "6")
+            .parse::<u64>()
+            .ok()
+            .filter(|h| (1..=168).contains(h))
+            .ok_or("sale horizon must be 1–168 hours")?,
         public: match env_or("WOW_TSM_PUBLIC", "1").as_str() {
             "1" | "true" => true,
             "0" | "false" => false,
@@ -106,6 +112,7 @@ struct State {
     checked: u64,
     error: Option<String>,
     depths: HashMap<u32, depth::Depth>,
+    sales: history::SaleCache,
     views: HashMap<&'static str, Arc<[u8]>>,
     next: u64,
     generation: u64,
@@ -127,7 +134,7 @@ impl State {
             self.depths.insert(0, empty);
         }
         let hour = t / 3600;
-        let sales = history::sale_averages(c, hour)?;
+        let sales = self.sales.forecasts(c, hour)?;
         let mut r = planner::market_report_with_prices(
             &c.region,
             &c.market,
@@ -135,7 +142,7 @@ impl State {
             &self.feed,
             &self.broker,
             &prices,
-            &sales,
+            sales,
             c.age,
             t,
             |id| {
@@ -151,6 +158,7 @@ impl State {
                 item["purchase_depth"] = json!(d);
             }
         }
+        r["sale_horizon_hours"] = json!(c.sale_horizon);
         r["depth_max_age"] = c.age.into();
         if let Some(port) = env::var("WOW_TSM_DESKTOP_PORT")
             .ok()
@@ -170,7 +178,7 @@ impl State {
         let status = json!({"responsive":true,"region":c.region,"market":c.market,"upload_revision":r["upload_revision"],"generated_at":t,"tsm":r["tsm"],"booty_bay_broker":r["booty_bay_broker"],"blizzard":r["blizzard"],"uploaded_at":self.uploaded_at,"public_enabled":c.public,"public_checked_at":self.checked});
         let sale_prices: std::collections::BTreeMap<_, _> = sales
             .iter()
-            .map(|(id, &(p, n, _))| (id, p as f64 / n as f64))
+            .map(|(id, forecast)| (id, forecast.unit))
             .collect();
         let queue = json!({"region":c.region,"market":c.market,"items":r["scan_queue"],"estimate_at":r["queue_estimate_at"],"expires_at":r["queue_estimate_at"].as_u64().filter(|n|*n>0).map_or(0,|n|n+c.age),"upload_revision":r["upload_revision"],"sale_hour":hour,"sale_prices":sale_prices});
         let candidates =
@@ -600,6 +608,7 @@ fn restore(c: &Config) -> Result<State> {
         error: None,
         views: HashMap::new(),
         depths: HashMap::new(),
+        sales: Default::default(),
         next: 0,
         generation: 0,
         epoch: std::time::SystemTime::now()
@@ -692,6 +701,7 @@ mod tests {
             region: "Forever-US".into(),
             market: "Normal-Alliance".into(),
             age: 21600,
+            sale_horizon: 6,
             public: true,
             blizzard_enabled: false,
             broker_urls: vec![],

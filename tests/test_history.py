@@ -35,7 +35,7 @@ class HourlyArchiveTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM prices").fetchone()[0], 0)
             self.assertEqual(quote(), [[11*h, None, None]])
 
-    def test_sale_average_resists_spikes_and_tracks_sustained_changes(self):
+    def test_sale_history_deduplicates_and_excludes_open_hours(self):
         with closing(sqlite3.connect(":memory:")) as db, db:
             db.executescript(history.SCHEMA)
             hour = 300
@@ -47,20 +47,38 @@ class HourlyArchiveTests(unittest.TestCase):
             # Repeated scans in one hour replace the observation. Only one vote survives.
             samples += [quote(1,hour-1,3000,s) for s in range(1,6)]
             history.store(db,samples,0)
-            self.assertEqual(history.sale_averages(db,hour), {1:[20,1,5]})
+            self.assertEqual(dict(history.sale_history(db,hour))[1][-1], (hour-1,3000))
+            self.assertEqual(len(dict(history.sale_history(db,hour))[1]), 6)
             history.store(db,[quote(1,hour,100,1), quote(1,hour+1,100)],0)
-            self.assertEqual(history.sale_averages(db,hour+2)[1], [52,1,7])
-            self.assertEqual(history.sale_averages(db,hour+170), {})
+            self.assertEqual(dict(history.sale_history(db,hour+2))[1][-2:], [(hour,100), (hour+1,100)])
+            self.assertEqual(dict(history.sale_history(db,hour+1+history.KEEP_HOURS+1)), {})
 
-    def test_sale_average_window_and_sold_out_hours(self):
+    def test_sale_history_window_and_sold_out_hours(self):
         with closing(sqlite3.connect(":memory:")) as db, db:
             db.executescript(history.SCHEMA)
             hour = 300
             history.store(db, [(1,h*3600,3,p,1,1,[[1,p,1]]) for h,p in
                                [(131,1),(132,10),(133,20),(134,30),(135,1000),(136,3000)]],0)
             history.store(db,[(0,135*3600+5,4,0,0,0,[]),(1,136*3600+5,4,0,0,0,[])],0)
-            self.assertEqual(history.sale_averages(db,hour), {1:[20,1,3]})
-            self.assertEqual(history.sale_averages(db,hour+1), {})
+            self.assertEqual(dict(history.sale_history(db,hour))[1], [(131,1),(132,10),(133,20),(134,30)])
+            self.assertEqual(dict(history.sale_history(db,134+history.KEEP_HOURS+1)), {})
+
+    def test_sale_cache_tracks_closed_hour_corrections_and_coverage(self):
+        with closing(sqlite3.connect(":memory:")) as db, db:
+            history.migrate(db)
+            def revisions():
+                return list(db.execute("SELECT hour,revision FROM sale_edits WHERE hour<12 ORDER BY hour"))
+            sample = (1, 36000, 3, 10, 1, 1, [])
+            history.store(db, [sample], 0)
+            saved = revisions()
+            history.store(db, [sample,(1,12*3600,3,90,1,1,[])], 0)
+            self.assertEqual(revisions(),saved)
+            history.store(db, [(1,36001,3,30,1,1,[])], 0)
+            self.assertNotEqual(revisions(),saved)
+            saved = revisions()
+            history.store(db, [(0,36002,4,0,0,0,[])], 0)
+            self.assertNotEqual(revisions(),saved)
+            self.assertEqual(list(history.sale_history(db,12)),[])
 
     def test_archived_counts_migrate_and_retain_unknowns(self):
         old_schema = history.SCHEMA.replace("lots TEXT, listings INTEGER", "lots TEXT")

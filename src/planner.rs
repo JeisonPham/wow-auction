@@ -9,15 +9,15 @@ use crate::{
 use serde_json::{json, Value};
 use std::collections::{BTreeMap as Map, BTreeSet as Set};
 
-// Per-item historical unit price as a copper ratio, and the number of sampled hours.
-pub type SaleAverages = Map<u32, (u64, u64, u16)>;
+pub use auction_calculations::sale_forecast::SaleForecast;
+pub type SaleAverages = Map<u32, SaleForecast>;
 
 #[derive(Default)]
 struct Quote<'a> {
     name: String,
     item: Option<&'a Item>,
     latest: Option<Observation>,
-    sale_average: Option<(u64, u64, u16)>,
+    sale_average: Option<SaleForecast>,
     fresh_price: bool,
     check: Option<&'a Price>,
     market_floor: Option<(u64, u64)>,
@@ -25,7 +25,9 @@ struct Quote<'a> {
 }
 impl Quote<'_> {
     fn sale_price(&self) -> Option<(u64, u64)> {
-        self.sale_average.map(|(p, n, _)| (p, n))
+        let price =
+            num_rational::Ratio::<u64>::approximate_float_unsigned(self.sale_average?.unit)?;
+        Some(price.into_raw())
     }
     fn bound(&self) -> bool {
         self.item
@@ -99,7 +101,7 @@ impl Quote<'_> {
     fn output(&self, id: u32, quantity: f64) -> Value {
         json!({
             "id": id, "name": self.name, "quantity": quantity,
-            "unit_cost": self.sale_average.map(|(p,n,_)| p as f64 / n as f64), "source": if self.sale_average.is_some() { "7-day moving average" } else { "unpriced" },
+            "unit_cost": self.sale_average.map(|s| s.unit), "spread_pct": self.sale_average.and_then(|s| s.spread_pct), "source": if self.sale_average.is_some() { "Hourly sale forecast" } else { "unpriced" },
         })
     }
     fn line(&self, id: u32, q: u32, craft: bool, pre: bool) -> Value {
@@ -338,7 +340,7 @@ fn plan(
                 sale_average: sales
                     .get(&id)
                     .copied()
-                    .filter(|&(p, n, h)| p > 0 && n > 0 && h >= 3),
+                    .filter(|s| s.unit > 0. && s.hours >= 3),
                 market_floor: market_floor(id),
                 fresh_price: price.is_some_and(|p| fresh(p.at, now, age)),
                 check,
@@ -626,7 +628,7 @@ fn plan(
             json!({
                 "id": id, "name": q.name,
                 "estimate": q.latest.map(Observation::unit),
-                "sale_average": q.sale_average.map(|(p,n,h)|json!({"unit":p as f64 / n as f64,"hours":h})),
+                "sale_average": q.sale_average,
                 "estimate_at": q.latest.map(|p| p.at),
                 "estimate_source": q.latest.map(|p| p.source.label()),
                 "estimate_stale": q.latest.is_some() && !q.fresh_price,

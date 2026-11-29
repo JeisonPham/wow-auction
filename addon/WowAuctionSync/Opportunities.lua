@@ -119,7 +119,7 @@ function W.missingOpportunityItems(profile, db, region, market, now)
     return ids
 end
 
--- Called in short coroutine slices by the panel. Purchases use local stack prices. Auction exits use the synced historical average.
+-- Called in short coroutine slices by the panel. Purchases use local stack prices. Auction exits use the synced hourly sale forecast.
 function W.evaluateOpportunities(cat, profile, db, region, market, batch, now, pulse)
     local full, target = W.marketBooks(db, region, market)
     local queue = WowAuctionSyncQueues and WowAuctionSyncQueues[region.."/"..market] or WowAuctionSyncQueue

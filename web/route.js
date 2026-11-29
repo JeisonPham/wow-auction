@@ -115,7 +115,7 @@ function materialCard(material, route, history, daily) {
     <dl class="material-facts">
       ${purchase ? `<div><dt>Batch purchase</dt><dd>${esc(need.toLocaleString())} × ${money(purchase.unit_cost)} <small>${esc(lineBasis(purchase, route))}</small></dd></div>` : ""}
       <div><dt>Latest auction price</dt><dd>${money(i?.estimate)} <small>${esc(priceObservation(i))}</small></dd></div>
-      ${roles.has("Auction sale") || roles.has("Disenchant sale") ? `<div><dt>Seven-day sale average</dt><dd>${i?.sale_average ? money(i.sale_average.unit) + " · " + i.sale_average.hours + " sampled hours" : "Needs three sampled hours"}</dd></div>` : ""}
+      ${roles.has("Auction sale") || roles.has("Disenchant sale") ? `<div><dt>Forecast auction price</dt><dd>${i?.sale_average ? money(i.sale_average.unit) + " · " + i.sale_average.hours + " sampled hours" : "Needs three sampled hours"}</dd></div>` : ""}
       ${stock?.available != null ? `<div><dt>Listed units</dt><dd>${stock.available.toLocaleString()} <small>${esc(age(stock.observed_at))}</small></dd></div>` : ""}
       ${i?.vendor_buy != null ? `<div><dt>Vendor purchase</dt><dd>${money(i.vendor_buy)} each</dd></div>` : ""}
       ${i?.vendor_sell != null ? `<div><dt>Vendor payout</dt><dd>${money(i.vendor_sell)} each</dd></div>` : ""}
@@ -132,6 +132,16 @@ function purchaseBreakdown(r, c) {
       <small>${esc(lineBasis(l, r))} · ${money(l.unit_cost)} each</small></li>`;
   });
   return '<ul class="cost-list">' + lines.join("") + "</ul>";
+}
+
+function routeForecastAccuracy(test) {
+  if (!test) return "";
+  const body = saleForecastMethods.map((name,i) => `<tr><th scope="row">${name}</th>
+    <td>${test.profitable[i]}</td><td>${test.losses[i]}</td></tr>`).join("");
+  return `<section class="route-panel"><h2>Historical profit checks</h2>
+    <p>Across ${test.hours} matched hours, each forecast priced one craft at that hour’s quoted reagent cost. The last column counts profitable calls that would have lost gold at the asking price ${test.horizon} hours later. Estimates include auction deductions and assume the planned yield, available stock and no postage.</p>
+    <div class="item-table-scroll"><table><thead><tr><th>Forecast</th><th>Predicted profitable</th>
+    <th>Later priced at a loss</th></tr></thead><tbody>${body}</tbody></table></div></section>`;
 }
 
 function fullRoute(item, r) {
@@ -202,6 +212,7 @@ function fullRoute(item, r) {
       </section>
     </div>
     ${r.shopping ? '<section class="route-panel">' + shoppingPanel(r, c, field) + "</section>" : ""}
+    ${routeForecastAccuracy(r.forecast_accuracy)}
     <h2>Crafting and selling hours</h2>${timingPanel(item, r, c, history)}
     <div class="material-heading"><h2>Materials and outputs</h2><div role="group" aria-label="Material chart period">
       <button data-period="hourly" aria-pressed="${!daily}">Hour of day</button>

@@ -13,7 +13,10 @@ pub(super) type Published = RwLock<Option<Snapshot>>;
 
 // Bump the file version when a new dashboard cannot render the previous payload.
 fn cache_file(c: &Config) -> String {
-    format!("prepared-dashboard-v1-{}-{}.json.gz", c.region, c.market)
+    format!(
+        "prepared-dashboard-v2-{}-{}-{}h.json.gz",
+        c.region, c.market, c.sale_horizon
+    )
 }
 
 pub(super) fn restored(c: &Config, epoch: u128) -> Published {

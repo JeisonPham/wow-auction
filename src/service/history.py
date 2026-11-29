@@ -6,7 +6,7 @@ import sqlite3
 from contextlib import closing
 import sys
 import time
-from fractions import Fraction
+from itertools import groupby
 
 HOUR = 3600
 KEEP_HOURS = 28 * 24
@@ -21,12 +21,28 @@ CREATE TABLE IF NOT EXISTS depth (
  item INTEGER, hour INTEGER, at INTEGER, source INTEGER, available INTEGER, lots TEXT, listings INTEGER,
  PRIMARY KEY(item,hour)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS depth_hour ON depth(hour);
+CREATE TABLE IF NOT EXISTS sale_edits(hour INTEGER PRIMARY KEY, revision INTEGER NOT NULL);
+
 """
+
+# A changed open hour cannot invalidate forecasts until it closes. Historical
+# corrections, including a backfilled full scan, invalidate their hour immediately.
+for table, changed in (("prices", "OLD.unit != NEW.unit"),
+                       ("depth", "(OLD.at,OLD.source,OLD.available) IS NOT (NEW.at,NEW.source,NEW.available)")):
+    for event, condition in (("INSERT", ""), ("UPDATE", "WHEN " + changed)):
+        SCHEMA += f"""
+        CREATE TRIGGER IF NOT EXISTS sale_{table}_{event} AFTER {event} ON {table} {condition}
+        BEGIN
+          INSERT INTO sale_edits VALUES (NEW.hour,1)
+            ON CONFLICT(hour) DO UPDATE SET revision=revision+1;
+        END;
+        """
 
 
 def store(db, samples, first):
     # At equal times the scanner's source precedence decides. A repeat replaces the
     # same row, so rereading a saved snapshot never contributes an extra day.
+    db.execute("DELETE FROM sale_edits WHERE hour < ?", (first,))
     prices, depth = [], []
     for item, at, source, total, units, available, lots, *counts in samples:
         hour = at // HOUR
@@ -138,28 +154,19 @@ def migrate(db):
         db.commit()
 
 
-def sale_averages(db, hour):
-    """One observation per completed UTC hour. Trim both tails of the seven-day window."""
-    result = {}
-    for item, mean, count in db.execute("""
-        WITH ranked AS (
-          SELECT p.item, p.unit,
-                 row_number() OVER (PARTITION BY p.item ORDER BY p.unit, p.hour) AS rank,
-                 count(*) OVER (PARTITION BY p.item) AS n
-          FROM prices p
-          LEFT JOIN depth d ON d.item=p.item AND d.hour=p.hour
-          LEFT JOIN depth coverage ON coverage.item=0 AND coverage.hour=p.hour
-          WHERE p.hour >= ? AND p.hour < ? AND p.unit > 0
-            AND (d.available IS NULL OR d.available > 0)
-            AND (coverage.at IS NULL OR (d.at,d.source) >= (coverage.at,coverage.source))
-        )
-        SELECT item, avg(unit), n FROM ranked
-        WHERE n >= 3 AND rank > max(1,n/10) AND rank <= n-max(1,n/10)
-        GROUP BY item,n
-    """, (hour - 7*24, hour)):
-        price = Fraction(mean).limit_denominator(MAX)
-        result[item] = [price.numerator, price.denominator, count]
-    return result
+def sale_history(db, hour):
+    """Stream one item's eligible quotes per line, using the source's observation hour."""
+    rows = db.execute("""
+        SELECT p.item, p.hour, p.unit FROM prices p
+        LEFT JOIN depth d ON d.item=p.item AND d.hour=p.hour
+        LEFT JOIN depth coverage ON coverage.item=0 AND coverage.hour=p.hour
+        WHERE p.hour >= ? AND p.hour < ? AND p.unit > 0
+          AND (d.available IS NULL OR d.available > 0)
+          AND (coverage.at IS NULL OR (d.at,d.source) >= (coverage.at,coverage.source))
+        ORDER BY p.item,p.hour
+    """, (hour - KEEP_HOURS, hour))
+    for item, group in groupby(rows, key=lambda row: row[0]):
+        yield item, [(h, unit) for _, h, unit in group]
 
 
 def main():
@@ -173,8 +180,17 @@ def main():
             store(db, payload, first)
         else:
             db.execute("BEGIN")
-            if mode == "sale-averages":
-                data = sale_averages(db, payload)
+            if mode == "sale-history":
+                hour, previous = payload
+                revisions = list(db.execute("SELECT hour,revision FROM sale_edits WHERE hour>=? AND hour<? ORDER BY hour",
+                                            (hour-KEEP_HOURS, hour)))
+                signature = [hour, *[list(pair) for pair in revisions]]
+                print(json.dumps(signature, separators=(",", ":")))
+                if signature == previous:
+                    return
+                for series in sale_history(db, hour):
+                    print(json.dumps(series, separators=(",", ":")))
+                return
             elif mode == "archive":
                 data = archive(db, payload, first, end)
             else:

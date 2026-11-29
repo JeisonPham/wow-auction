@@ -35,6 +35,15 @@ fn item(r: &Value, id: u32) -> &Value {
         .find(|i| i["id"] == id)
         .unwrap()
 }
+fn sale(unit: f64) -> planner::SaleForecast {
+    planner::SaleForecast {
+        unit,
+        hours: 12,
+        half_life_hours: 6,
+        horizon_hours: 6,
+        ..Default::default()
+    }
+}
 #[test]
 fn checked_lot_depth_round_trips_and_matches_scan_totals() {
     let mut v = fixture();
@@ -139,7 +148,7 @@ fn disenchant_yields() {
             &Default::default(),
             100,
             101,
-            &[(31, (100, 1, 12))].into(),
+            &[(31, sale(100.))].into(),
         )
     };
     let mut v = fixture();
@@ -330,7 +339,7 @@ fn craft_exit_costs_and_profession_assignments() {
             &Default::default(),
             100,
             101,
-            &[(31, (1, 1, 12)), (2000, (300, 1, 12))].into(),
+            &[(31, sale(1.)), (2000, sale(300.))].into(),
         )
     };
     let mut v = fixture();
@@ -349,10 +358,7 @@ fn craft_exit_costs_and_profession_assignments() {
     assert!(recipe_route(&no_history, 2000, "buckle", "craft_auction")["proceeds"].is_null());
     assert!(recipe_route(&no_history, 2000, "buckle", "craft_disenchant")["profit"].is_null());
     let r = with_sales(&v);
-    assert_eq!(
-        item(&r, 2000)["sale_average"],
-        json!({"unit":300.0,"hours":12})
-    );
+    assert_eq!(item(&r, 2000)["sale_average"], json!(sale(300.)));
     assert_eq!(item(&r, 2000)["estimate"], 30000.0);
     let de = recipe_route(&r, 2000, "buckle", "craft_disenchant");
     assert_eq!(de["cost"], 17);

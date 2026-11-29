@@ -188,6 +188,35 @@ pub(super) fn archive(c: &Config, ids: &[u64]) -> Result<Value> {
     serde_json::from_slice(&run(c, "archive", &ids)?).map_err(|e| e.to_string())
 }
 
-pub(super) fn sale_averages(c: &Config, hour: u64) -> Result<crate::planner::SaleAverages> {
-    serde_json::from_slice(&run(c, "sale-averages", &hour)?).map_err(|e| e.to_string())
+#[derive(Default)]
+pub(super) struct SaleCache {
+    signature: Value,
+    forecasts: crate::planner::SaleAverages,
+}
+impl SaleCache {
+    pub(super) fn forecasts(
+        &mut self,
+        c: &Config,
+        hour: u64,
+    ) -> Result<&crate::planner::SaleAverages> {
+        let bytes = run(c, "sale-history", &(hour, &self.signature))?;
+        let mut lines = bytes.split(|&b| b == b'\n');
+        let signature: Value =
+            serde_json::from_slice(lines.next().unwrap_or_default()).map_err(|e| e.to_string())?;
+        if self.signature != signature {
+            let mut forecasts = BTreeMap::new();
+            for row in lines.filter(|line| !line.is_empty()) {
+                let (id, series): (u32, Vec<(u64, f64)>) =
+                    serde_json::from_slice(row).map_err(|e| e.to_string())?;
+                if let Some(model) =
+                    auction_calculations::sale_forecast::fit(&series, hour, c.sale_horizon)
+                {
+                    forecasts.insert(id, model);
+                }
+            }
+            self.forecasts = forecasts;
+            self.signature = signature;
+        }
+        Ok(&self.forecasts)
+    }
 }

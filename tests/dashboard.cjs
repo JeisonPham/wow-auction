@@ -778,7 +778,8 @@ async function runSimulation() {
     assert.equal(d.querySelector(".route-metrics"), null);
   }
   // The optimizer uses last-known stack depth even when the live shopping view has expired.
-  buckle.sale_average = {unit:80,hours:12};
+  buckle.sale_average = {unit:80,hours:25,half_life_hours:3,horizon_hours:6,last_quote_at:at-3600,
+    pairs:15,spread_pct:7.5,scores:Array(5).fill({weighted_error_pct:8,over_reserve_pct:2})};
   buckle.routes.push({...route, kind:"craft_auction", recipe_id:"sale-test", net_unit_value:1});
   orderBook = {
     1001:{source:"In-game full scan", observed_at:at-86400, stale:true, available:3, lots:[[1,10,3]]},
@@ -794,10 +795,15 @@ async function runSimulation() {
   assert.match(evaluated, /Crafts1Finished pieces per filled order1/);
   assert.match(evaluated, /Expected net profit across all trials34cMean gold\/hour0.0034 g\/hGold\/hour standard deviation0 g\/h/);
   assert.match(d.querySelector("#sim-inputs").textContent,/In-game full scan · Stale/);
-  assert.match(d.querySelector("#sim-sales").textContent,/80c seven-day moving average \(12 sampled hours\)/);
+  assert.match(d.querySelector("#sim-sales").textContent,/80c sale forecast \(25 sampled hours\)/);
   dialog.close();
   for (let i=0;i<600 && !estimate().includes("Optimal order1 craftExpected order profit34c");i++) await wait();
   assert.match(estimate(), /Optimal order1 craftExpected order profit34c\s+Mean gold\/hour0.0034 g\/h/);
+  const routeAddress = w.location.href;
+  visit("/item?item=2000");
+  assert.match(d.querySelector(".item-report").textContent,/6-hour selling horizon · 3-hour half-life/);
+  assert.match(d.querySelector(".item-report").textContent,/Historical simulation spread 7.5%/);
+  visit(routeAddress);
   // Internal item links and Back use the same published version without network reads.
   const beforeItem = reportHits;
   const oldPath = w.location.href;

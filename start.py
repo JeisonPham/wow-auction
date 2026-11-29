@@ -15,7 +15,7 @@ from client.addon import install
 
 def token_file(root):
     path = root / ".env"
-    fields = {"WOW_BLIZZARD_CLIENT_ID": "", "WOW_BLIZZARD_CLIENT_SECRET": "",
+    fields = {"WOW_SALE_HORIZON_HOURS": "6", "WOW_BLIZZARD_CLIENT_ID": "", "WOW_BLIZZARD_CLIENT_SECRET": "",
               "WOW_MARKETS": "Normal-Alliance,Normal-Horde,PvP-Alliance,PvP-Horde"}
     if not path.exists():
         try:

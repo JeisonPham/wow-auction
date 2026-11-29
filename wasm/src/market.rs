@@ -147,9 +147,14 @@ fn shopping_with(book: &mut Book, a: &V) -> V {
             for o in outputs.as_array_mut().into_iter().flatten() {
                 let p = sale_average(uint(&o["id"]));
                 gross = gross.zip(p).map(|(g, p)| g + p * num(&o["quantity"]));
+                o["spread_pct"] = book
+                    .entries
+                    .get(&uint(&o["id"]))
+                    .map(|i| i["sale_average"]["spread_pct"].clone())
+                    .unwrap_or(V::Null);
                 o["unit_cost"] = json!(p);
                 o["source"] = json!(if p.is_some() {
-                    "7-day moving average"
+                    "Hourly sale forecast"
                 } else {
                     "unpriced"
                 });

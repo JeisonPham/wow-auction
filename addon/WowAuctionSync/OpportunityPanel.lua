@@ -81,7 +81,7 @@ local function describe()
             for _,line in ipairs(caps) do lines[#lines+1]=line end
         else lines[#lines+1]="The batch cannot fund every buy ceiling at this target." end
     end
-    lines[#lines+1]="Auction exits use the synced seven-day average less 5% cut and 15% reserve. After the uploader updates, type /reload for this hour’s prices. Craft quantities and disenchant returns are projections."
+    lines[#lines+1]="Auction exits use the synced hourly sale forecast less 5% cut and 15% reserve. After the uploader updates, type /reload for this hour’s prices. Craft quantities and disenchant returns are projections."
     details:SetText(table.concat(lines,"\n"))
     details:SetCursorPosition(0)
 end

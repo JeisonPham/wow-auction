@@ -274,6 +274,11 @@ const vendorCraft = simulate({...marketCraft, yield:{...marketCraft.yield, marke
 assert.equal(vendorCraft.profitChance,1); assert.equal(vendorCraft.kelly.fraction,1);
 const shared = simulate({...marketCraft, lines:[{id:2, source:"checked", quantity:1, cost:100, unit_cost:100}]},35);
 assert.equal(shared.profitChance,0); assert.ok(shared.profit.p5>=-1);
+const calibrated = pct => ({...marketCraft,yield:{...marketCraft.yield,
+  saleItems:[{...marketCraft.yield.saleItems[0],spread_pct:pct}]}});
+assert.equal(simulate(calibrated(0),10).profit.p95, simulate(calibrated(0),10).profit.p5);
+assert.ok(simulate(calibrated(30),10).profit.p5 < simulate(calibrated(5),10).profit.p5);
+assert.equal(engine.call("forecast",calibrated(0),512,10,1).winPercent,100);
 const diverse = simulate({...marketCraft, yield:{...marketCraft.yield,
   saleItems:[{id:2,quantity:1,unit_cost:50},{id:3,quantity:1,unit_cost:50}]}},35);
 assert.ok(diverse.profit.p95 < auction.profit.p95 && diverse.profit.p5 > auction.profit.p5);

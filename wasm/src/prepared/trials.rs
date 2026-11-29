@@ -165,7 +165,7 @@ impl TrialCache {
                 item["unit_trial"] = json!(build.add(Operation::Simulate,json!({"unitOnly":true,"batch":1,
                     "lines":[{"id":id,"source":"estimate","quantity":1,"unit_cost":item["estimate"]}]}),id));
             }
-            let sale_average = item["sale_average"]["unit"].clone();
+            let sale_average = item["sale_average"].clone();
             for r in item["routes"]
                 .as_array_mut()
                 .into_iter()
@@ -246,6 +246,21 @@ mod tests {
         let mut repeated = input.clone();
         cache.update(&mut repeated);
         assert_eq!(first, repeated);
+        let mut recalibrated = input.clone();
+        recalibrated["items"][1]["sale_average"]["spread_pct"] = json!(65.);
+        cache.update(&mut recalibrated);
+        assert_ne!(
+            stored(&recalibrated, 1, "optimal"),
+            stored(&first, 1, "optimal")
+        );
+        assert_ne!(
+            stored(&recalibrated, 1, "batch"),
+            stored(&first, 1, "batch")
+        );
+        assert_eq!(
+            stored(&recalibrated, 0, "optimal"),
+            stored(&first, 0, "optimal")
+        );
         input["items"][0]["listing_snapshot"] = json!({"available":0,"lots":[]});
         let mut empty = input.clone();
         cache.update(&mut empty);

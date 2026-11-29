@@ -69,31 +69,53 @@ pub(crate) struct SaleItem {
     pub id: u64,
     pub quantity: f64,
     pub unit_cost: Option<f64>,
+    pub spread_pct: Option<f64>,
 }
 
-// A material used on both sides of a route shares one price multiplier across its purchase and sale estimates.
+// Share underlying shocks when an item occurs on both sides, even with different spreads.
 #[derive(Default)]
-pub(crate) struct MarketDraws(Vec<(u64, f64)>);
+pub(crate) struct MarketDraws(Vec<(u64, f64, Vec<f64>)>);
 impl MarketDraws {
     pub fn price(&mut self, id: Option<u64>, rng: &mut Random, sigma: f64) -> f64 {
+        self.draw(id, rng, sigma, false)
+    }
+    fn draw(&mut self, id: Option<u64>, rng: &mut Random, sigma: f64, calibrated: bool) -> f64 {
         if sigma == 0. {
             return 1.;
         }
-        if let Some(id) = id {
-            if let Some((_, factor)) = self.0.iter().find(|(key, _)| *key == id) {
-                return *factor;
+        let Some(id) = id else {
+            return rng.price(sigma);
+        };
+        let index = self
+            .0
+            .iter()
+            .position(|(key, _, _)| *key == id)
+            .unwrap_or_else(|| {
+                self.0.push((id, rng.normal(), Vec::new()));
+                self.0.len() - 1
+            });
+        let (_, first, retries) = &mut self.0[index];
+        for i in 0.. {
+            let z = if i == 0 {
+                *first
+            } else {
+                if i > retries.len() {
+                    retries.push(rng.normal());
+                }
+                retries[i - 1]
+            };
+            let factor = 1. + z * sigma / 100.;
+            // Paired upper/lower truncation keeps a volatile calibrated sale centered on its forecast.
+            if factor > 0. && (!calibrated || factor < 2.) {
+                return factor;
             }
-            let factor = rng.price(sigma);
-            self.0.push((id, factor));
-            factor
-        } else {
-            rng.price(sigma)
         }
+        unreachable!()
     }
 }
 pub(crate) struct SaleMarket {
-    // Relative contributions to the route's net sale quote, indexed by item ID.
-    shares: Vec<(Option<u64>, f64)>,
+    // Output ID, share of net proceeds, and historical relative forecast error.
+    shares: Vec<(Option<u64>, f64, Option<f64>)>,
 }
 impl SaleMarket {
     pub fn new(auction: bool, items: &[SaleItem]) -> Self {
@@ -102,24 +124,24 @@ impl SaleMarket {
         }
         if let [item] = items {
             return Self {
-                shares: vec![(Some(item.id), 1.)],
+                shares: vec![(Some(item.id), 1., item.spread_pct)],
             };
         }
         let weights: Option<Vec<_>> = items
             .iter()
-            .map(|i| Some((Some(i.id), i.unit_cost? * i.quantity)))
+            .map(|i| Some((Some(i.id), i.unit_cost? * i.quantity, i.spread_pct)))
             .collect();
         if let Some(mut shares) = weights {
-            let total: f64 = shares.iter().map(|(_, v)| *v).sum();
+            let total: f64 = shares.iter().map(|(_, v, _)| *v).sum();
             if total > 0. {
-                for (_, value) in &mut shares {
+                for (_, value, _) in &mut shares {
                     *value /= total;
                 }
                 return Self { shares };
             }
         }
         Self {
-            shares: vec![(None, 1.)],
+            shares: vec![(None, 1., None)],
         }
     }
     pub fn factor(&self, draws: &mut MarketDraws, rng: &mut Random, sigma: f64) -> f64 {
@@ -128,7 +150,10 @@ impl SaleMarket {
         }
         self.shares
             .iter()
-            .map(|&(id, share)| share * draws.price(id, rng, sigma))
+            .map(|&(id, share, spread)| {
+                let effective = spread.map_or(sigma, |value| value.clamp(0., 100.) * sigma / 10.);
+                share * draws.draw(id, rng, effective, spread.is_some())
+            })
             .sum()
     }
 }

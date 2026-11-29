@@ -66,6 +66,9 @@ pub fn daily(a: &V) -> V {
     json!({"dates":(first..first+28).map(|d|d*86400000).collect::<Vec<_>>(),"sampled":sampled})
 }
 pub fn profile(a: &V) -> V {
+    profile_with_costs(a, |_, _| {})
+}
+pub(crate) fn profile_with_costs(a: &V, mut observe: impl FnMut(u64, f64)) -> V {
     let (item, r, batch, h, book) = (&a[0], &a[1], num(&a[2]), &a[3]["items"], &a[4]);
     let mut hours: BTreeMap<u64, BTreeMap<&str, &V>> = BTreeMap::new();
     if let Some(items) = h.as_object() {
@@ -132,6 +135,7 @@ pub fn profile(a: &V) -> V {
             })
             .sum::<Option<f64>>();
         if let Some(c) = cost.filter(|n| safe(*n)) {
+            observe(hour, c);
             costs.push((hour, c))
         }
         if !vendor_sale && !outputs.is_empty() {

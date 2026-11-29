@@ -76,10 +76,11 @@ function resolveOrderListings(model, show, book = listingBook) {
     model.yield.refreshSale = true;
     model.yield.saleItems = sales.map(line => ({
       ...line, unit_cost: book.get(line.id)?.sale_average?.unit ?? null,
+      spread_pct: book.get(line.id)?.sale_average?.spread_pct ?? null,
     }));
     if (show) $("sim-sales").textContent = "Auction sale estimates · " + sales.map(line => {
       const average = book.get(line.id)?.sale_average;
-      return line.name + " · " + (average ? money(average.unit) + " seven-day moving average (" +
+      return line.name + " · " + (average ? money(average.unit) + " sale forecast (" +
         average.hours + " sampled hours)" : "Waiting for three completed hourly observations");
     }).join(" | ");
   }

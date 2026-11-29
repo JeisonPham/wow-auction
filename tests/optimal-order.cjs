@@ -68,6 +68,13 @@ assert.equal(volatile.cost,90);
 assert.ok(Math.abs(volatile.profit - (volatile.out-volatile.cost)) < 1e-8);
 assert.deepEqual(volatile,optimize(order,40));
 assert.notEqual(volatile.profit,optimize(order,40,5000,72).profit);
+const historical = spread_pct => ({...order,yield:{...order.yield,
+  saleItems:[{...order.yield.saleItems[0],spread_pct}]}});
+assert.equal(optimize(historical(0),10).profitStd,0);
+const broad = optimize(historical(55),10);
+assert.ok(broad.profitStd > optimize(historical(10),10).profitStd * 2);
+assert.ok(Math.abs(broad.out - 100) < 3,"volatile calibrated sale stays centered");
+assert.equal(optimize(historical(55),0).profitStd,0);
 const vendor = optimize({...order,yield:{...order.yield,marketSale:false}},40);
 assert.equal(vendor.low,10); assert.equal(vendor.high,10);
 const repriced = optimize({...order,yield:{...order.yield, refreshSale:true, netPerUnit:null}});

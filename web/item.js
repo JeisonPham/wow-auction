@@ -54,6 +54,20 @@ function itemRoutesPanel(item) {
     </tr></thead><tbody>${body}</tbody></table></div></section>`;
 }
 
+const saleForecastMethods = ["6-hour half-life", "3-hour half-life", "12-hour half-life", "Latest quote", "Trimmed seven-day average"];
+function saleForecastPanel(model) {
+  if (!model?.half_life_hours) return "";
+  const rows = (model.scores || []).map((score, index) =>
+    `<tr><th scope="row">${saleForecastMethods[index]}</th><td>${score.weighted_error_pct.toFixed(1)}%</td><td>${score.over_reserve_pct.toFixed(1)}%</td></tr>`).join("");
+  const spread = model.spread_pct == null ? "Default simulation spread until 12 comparisons are available" :
+    "Historical simulation spread " + model.spread_pct.toFixed(1) + "%";
+  return `<section class="route-panel"><h2>Sale price forecast</h2>
+    <p>${money(model.unit)} per unit · ${model.horizon_hours}-hour selling horizon · ${model.half_life_hours}-hour half-life</p>
+    <p>${spread}. ${model.pairs} historical comparisons against later asking prices. Latest completed quote hour · ${esc(timestamp(model.last_quote_at))}.</p>
+    ${rows ? `<details><summary>Compare forecast accuracy</summary><p>Lower error is better. Overpricing counts twice. The last column counts forecasts that still exceeded the later quote after the 15% sale reserve.</p>
+    <div class="item-table-scroll"><table><thead><tr><th>Method</th><th>Weighted error</th><th>Over reserve</th></tr></thead><tbody>${rows}</tbody></table></div></details>` : ""}</section>`;
+}
+
 function weekCalendar(item) {
   const cells = {...report.empty_calendar, ...item.calendar};
   const head = weekdays.map(day => '<th scope="col">' + day.slice(0,3) + '</th>').join("");
@@ -117,11 +131,11 @@ function renderItemPage() {
       dailyPriceChart([], key, key, item.charts.daily) + '</section>';
   }
   page.innerHTML = '<div class="item-report"><p class="route-subtitle">Item #' + item.id + ' · '+esc(report.region)+' / '+esc(report.market)+'</p>' +
-    '<dl class="route-metrics">'+fact("Latest unit quote",money(item.estimate))+fact("Seven-day sale average",item.sale_average ? money(item.sale_average.unit) + " · " + item.sale_average.hours + " sampled hours" : "Needs three sampled hours in the last seven days")+fact("Lowest listed ask",money(detail?.lowest))+
+    '<dl class="route-metrics">'+fact("Latest unit quote",money(item.estimate))+fact("Forecast auction price",item.sale_average ? money(item.sale_average.unit) + " · " + item.sale_average.hours + " sampled hours" : "Needs three sampled hours in the last seven days")+fact("Lowest listed ask",money(detail?.lowest))+
     fact("Unit-weighted mean ask",money(detail?.mean))+fact("Auction listings",observedNumber(detail?.count))+fact("Listed units",observedNumber(book?.available))+'</dl>'+
     '<p class="hint">'+esc(priceObservation(item))+(item.estimate_at ? ' · '+esc(timestamp(item.estimate_at)) : '')+'</p>'+
     (item.vendor_buy != null || item.vendor_sell != null ? '<p>Vendor purchase · '+money(item.vendor_buy)+' &nbsp; Vendor payout · '+money(item.vendor_sell)+'</p>' : '') +
-    marketSimulationButton(item,0)+itemRoutesPanel(item)+supplyDemandPanel(item)+listingPanel(item)+weekCalendar(item)+trend+'</div>';
+    marketSimulationButton(item,0)+saleForecastPanel(item.sale_average)+itemRoutesPanel(item)+supplyDemandPanel(item)+listingPanel(item)+weekCalendar(item)+trend+'</div>';
   bindSupplyDemand(page,item);
   if (inspectingAsk) page.querySelector(".sd-control input")?.focus({preventScroll:true});
 }

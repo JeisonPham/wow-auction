@@ -5,6 +5,7 @@ mod history;
 mod market;
 mod optimize;
 pub mod prepared;
+pub mod sale_forecast;
 mod simulation;
 mod stacks;
 mod supply_demand;
