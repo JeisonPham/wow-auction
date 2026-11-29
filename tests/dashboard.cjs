@@ -124,6 +124,22 @@ let fail = false,
 const historicDay = (Math.floor(at / 86400) - 4) * 86400;
 let historyHits = 0, reportHits = 0;
 let orderBook = {1001: {source: "Blizzard Auction House", observed_at: at, available: 7, lots: [[1, 2, 4], [3, 15, 1]]}};
+// The HTTP integration test validates actual server snapshots. This fixture verifies their
+// first render and navigation independently of worker timing, including slot zero.
+const engine = require("./wasm.cjs").engine;
+const simDefaults = {trials:5000,volatility:10,stockSpread:10,limit:100};
+const trial = (op,model) => engine.call(op,model,5000,10,2000);
+const output = {base:1,min:1,max:1,netPerUnit:100,timing:route.timing};
+const bookLines = [{id:1001,quantity:3,lots:orderBook[1001].lots}];
+const trialResults = [
+  trial("simulate",{unitOnly:true,batch:1,lines:[{id:2000,quantity:1,source:"estimate",unit_cost:7}]}),
+  trial("simulate",{batch:1,lines:route.inputs,proceeds:100,yield:output}),
+  trial("simulate",{order:true,target:1,stockSpread:10,lines:bookLines,yield:output}),
+  trial("optimize",{limit:100,stockSpread:10,lines:bookLines,yield:output}),
+];
+items[0].unit_trial = 0;
+route.trials = {batch:1,order:2,optimal:3};
+let publishTrials = true, workerJobs = 0, holdNextJob, releaseJob;
 w.TextEncoder = TextEncoder;
 w.TextDecoder = TextDecoder;
 w.WebAssembly = WebAssembly;
@@ -145,6 +161,7 @@ w.fetch = async (url) => {
     ok: true,
     headers: { get: () => null },
     json: async () => ({
+      ...(publishTrials ? {simulation_defaults:simDefaults,trial_results:trialResults} : {}),
       generated_at: at,
       uploaded_at: at,
       desktop_port: 5800,
@@ -170,7 +187,6 @@ dialog.close = () => {
   dialog.removeAttribute("open");
   dialog.dispatchEvent(new w.Event("close"));
 };
-let preparedUnitPrice = false;
 w.Worker = class {
   constructor(url) {
     const { Worker } = require("node:worker_threads");
@@ -185,13 +201,17 @@ w.Worker = class {
     );
     this.thread.on("message", (data) => {
       this.onmessage({ data });
-      if (!data.error && this.job?.unitOnly && this.job.itemId === 2000) preparedUnitPrice = true;
     });
     this.thread.on("error", (error) => this.onerror(error));
     this.thread.unref();
   }
   postMessage(data) {
-    this.job = data.model;
+    workerJobs++;
+    if (holdNextJob) {
+      holdNextJob = false;
+      releaseJob = () => this.thread.postMessage(data);
+      return;
+    }
     this.thread.postMessage(data);
   }
   terminate() {
@@ -238,8 +258,7 @@ async function runSimulation() {
   assert.equal(d.querySelector("#broker-count").textContent, "1 of 2 fresh");
   d.querySelector(".rowname").click();
   assert.match(d.querySelector("#body").textContent, /Booty Bay Broker lowest buyout 7c/);
-  for (let i = 0; i < 400 && !preparedUnitPrice; i++) await wait();
-  assert.ok(preparedUnitPrice, "the snapshot starts unit-price trials in the background");
+  assert.equal(workerJobs,0);
   d.querySelector("[data-sim-item]").click();
   assert.match(d.querySelector("#sim-result").textContent, /Mean unit price/);
   assert.equal(d.querySelector("#sim-gold").disabled, true);
@@ -247,18 +266,30 @@ async function runSimulation() {
   assert.match(d.querySelector("#sim-inputs").textContent, /7cBooty Bay Broker/);
   const baseline = d.querySelector("#sim-result").innerHTML;
   assert.equal(d.querySelector("#sim-run").textContent, "Draw fresh trials");
+  // All three route dialogs and the optimal row are available on the first visit.
+  dialog.close();
+  visit("/route?item=2000&exit=craft&path=direct&recipe=b");
+  assert.match(d.querySelector(".route-metrics").textContent,/Optimal order2 crafts/);
+  for (const [button, label] of [["data-sim-craft",/Mean batch cost/],["data-sim-order",/Finished pieces wanted/],["data-optimize",/Expected net profit/]]) {
+    d.querySelector("["+button+"]").click();
+    assert.match(d.querySelector("#sim-result").textContent,label);
+    dialog.close();
+  }
+  visit("/#market");
+  d.querySelector("[data-sim-item]").click();
+  assert.equal(workerJobs,0,"opening published results never starts a simulation");
   await runSimulation();
   dialog.close();
   d.querySelector("[data-sim-item]").click();
   assert.equal(d.querySelector("#sim-result").innerHTML, baseline, "a manual draw preserves the automatic estimate");
   d.querySelector("#refresh").click();
-  for (let i = 0; i < 300 && !d.querySelector("#sim-status").textContent.includes("Market data updated"); i++) await wait();
-  assert.match(d.querySelector("#sim-status").textContent, /Market data updated/);
-  await runSimulation();
+  await wait();
+  assert.match(d.querySelector("#sim-status").textContent, /5,000 trials completed/);
   assert.equal(d.querySelector("#sim-result").innerHTML, baseline, "an identical new snapshot reproduces the estimate");
   d.querySelector("#sim-volatility").value = 0;
   assert.match(await runSimulation(), /Median unit price7c/);
   d.querySelector("#sim-close").click();
+  publishTrials = false; // Exercise compatibility with older dashboards in the following cases.
   // A checked-empty reagent keeps its older price for planning and simulation.
   const reagent = items[1];
   reagent.listed_units = 0;
@@ -737,10 +768,22 @@ async function runSimulation() {
   assert.equal(w.location.href,oldPath);
   assert.ok(d.querySelector(".route-report"));
   assert.equal(reportHits,beforeItem);
+  // A replacement with saved non-default settings stays out of view until its worker completes.
+  publishTrials = true;
+  holdNextJob = true;
   orderBook[1001] = {...orderBook[1001], available:0, lots:[]};
   d.querySelector("#refresh").click();
+  for (let i=0;i<600 && !releaseJob;i++) await wait();
+  assert.ok(releaseJob);
+  assert.match(estimate(),/Optimal order1 craftExpected order profit34c/);
+  releaseJob();
   for (let i=0;i<600 && !estimate().includes("Optimal order0 crafts");i++) await wait();
   assert.match(estimate(), /Optimal order0 craftsExpected order profit0c\s+Mean gold\/hour0 g\/h/);
+  const completedJobs = workerJobs;
+  d.querySelector("[data-optimize]").click();
+  assert.match(d.querySelector("#sim-result").textContent,/Crafts0/);
+  assert.equal(workerJobs,completedJobs,"opening a staged custom result needs no worker");
+  dialog.close();
   console.log(
     "Dashboard search, pagination, profit filters, routes, batch shortage, postage, clipboard and offline retention passed",
   );

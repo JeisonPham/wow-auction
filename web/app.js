@@ -795,8 +795,10 @@ function openSimulation(name, model, shortages, at, preserveDraft = false) {
   $("sim-gold-label").hidden = $("sim-gold").disabled = !canSize;
   $("sim-gold").value = canSize ? (saved.simulation?.gold ?? "") : "";
   if (draft) {
+    const edited = draft.some(([el,value]) => !el.disabled && el.value !== value);
     for (const [el,value] of draft) if (!el.disabled) el.value = value;
     $("sim-status").textContent = "Market data updated. Run with the latest quotes.";
+    if (!edited) showPreparedTrial(model);
     return;
   }
   $("simulation").showModal();
@@ -854,6 +856,10 @@ function kellyResults(k, batch) {
   );
 }
 function showSimulationResults(result, trials) {
+  if (result.error) {
+    $("sim-status").textContent = result.error;
+    return;
+  }
   $("sim-run").textContent = "Draw fresh trials";
   if (simulationModel.optimize) {
     $("sim-status").textContent = trials.toLocaleString() + " trials completed.";
@@ -1008,9 +1014,10 @@ $("sim-form").onsubmit = async (event) => {
   const cache = trialCache;
   const key = trialKey(model,trials,volatility);
   const resample = displayedTrial === key;
-  if (cache.has(key) && !resample) {
+  const prepared = publishedTrial(model,trials,volatility) || cache.get(key);
+  if (prepared && (!resample || prepared.error)) {
     displayedTrial = key;
-    showSimulationResults(cache.get(key),trials);
+    showSimulationResults(prepared,trials);
     return;
   }
   displayedTrial = null;
@@ -1065,6 +1072,11 @@ function calc(i, r, preferences = prefs()) {
   };
 }
 let routeQuotes = new WeakMap(), forecastQuotes = new WeakMap();
+function purchaseVariant(i,r,c,p,snapshot,engine,cutoff) {
+  const age = p.pricing === "percentile" ? (snapshot.depth_max_age ?? 21600) : (snapshot.shopping_max_age ?? 900);
+  cutoff ??= engine.scalar.quote_cutoff(Date.now(),age);
+  return engine.call("priceRoute",itemForPricing(i),routeForPricing(r),c,p.pricing,Number(p.floor || 0),cutoff);
+}
 function pricedRoute(i, r, preferences = prefs()) {
   const basis = preferences.pricing || "forecast";
   if (basis === "forecast") return forecastRoute(i, r);
@@ -1078,17 +1090,17 @@ function pricedRoute(i, r, preferences = prefs()) {
   if (!variants) routeQuotes.set(r, variants = new WeakMap());
   const cached = variants.get(preferences);
   if (cached?.key === key) return cached.route;
-  const patch = AuctionMath.call("priceRoute", itemForPricing(i), routeForPricing(r), c, basis, Number(preferences.floor || 0), cutoff);
+  const patch = purchaseVariant(i,r,c,preferences,report,AuctionMath,cutoff);
   const route = {...r, ...patch, baseRoute:r};
   variants.set(preferences, {key, route});
   return route;
 }
-function forecastRoute(item, route) {
+function forecastRoute(item, route, cache = forecastQuotes) {
   const sigma = saved.simulation?.volatility ?? 10;
   const key = "recipe/" + (route.recipe_id || item.id);
   const range = isCraft(route) && saved.yieldRanges?.[key];
   const cacheKey = ["forecast", sigma, range?.min, range?.max].join("/");
-  const cached = forecastQuotes.get(route);
+  const cached = cache.get(route);
   if (cached?.key === cacheKey) return cached.route;
   const output = craftYield(item, route, {mail: false});
   if (range) Object.assign(output, range);
@@ -1100,7 +1112,7 @@ function forecastRoute(item, route) {
     ...route, forecast, baseRoute: route, timing,
     cost: forecast.cost, proceeds: forecast.proceeds, profit: forecast.profit,
   };
-  forecastQuotes.set(route, {key: cacheKey, route: priced});
+  cache.set(route, {key: cacheKey, route: priced});
   return priced;
 }
 function basisText(r) {
@@ -1448,11 +1460,16 @@ async function refresh() {
     if (res.status !== 304) {
       if (!res.ok) throw Error("HTTP " + res.status);
       const next = await res.json();
+      const prepared = await prepareSnapshot(next);
+      activeWarmup?.stop();
+      trialCache = prepared.cache;
+      optimalOrders = prepared.orders;
+      warmingSettings = prepared.settings;
       listingBook = indexListings(next.items);
       routeQuotes = new WeakMap();
-      forecastQuotes = new WeakMap();
+      forecastQuotes = prepared.forecasts;
       report = next;
-      warmTrials(true);
+      warmTrials();
       refreshOpenSimulation();
       timingCache.clear();
       archivedSeries.clear();
@@ -1502,7 +1519,7 @@ document.addEventListener("click", event => {
 });
 window.onhashchange = locationChanged;
 window.onpopstate = locationChanged;
-window.addEventListener("pagehide", () => { ++trialRun; trialWorker?.terminate(); trialWorker = null; });
+window.addEventListener("pagehide", () => { warmingSettings = undefined; activeWarmup?.stop(); });
 
 window.addEventListener("pageshow", event => {
   if (!event.persisted) return;

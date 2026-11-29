@@ -141,10 +141,12 @@ impl Registry {
                 .collect();
             let html =
                 include_str!("../../web/index.html").replace("<!-- market options -->", &options);
+            let state = restore(&c)?;
+            let published = dashboard::restored(&c, state.epoch);
             entries.push(Arc::new(Market {
-                state: Arc::new(Mutex::new(restore(&c)?)),
+                state: Arc::new(Mutex::new(state)),
                 config: Arc::new(c),
-                published: dashboard::Published::new(None),
+                published,
                 prefix: s.path(),
                 html: html.into_bytes().into(),
             }));

@@ -189,7 +189,7 @@ class HostTests(unittest.TestCase):
         r = json.loads(data)
         self.assertEqual(next(i["lots"] for i in r["items"] if i["id"] == 1001), [[2, 11, 2]])
         self.assertIn(b"/shopping.js", self.req("/")[1])
-        self.assertIn(b'AuctionMath.call("register"', self.req("/shopping.js")[1])
+        self.assertIn(b'engine.call("register"', self.req("/shopping.js")[1])
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
             code, body, prepared_headers = self.req("/api/dashboard", headers={"Accept-Encoding":"gzip"})
@@ -209,6 +209,18 @@ class HostTests(unittest.TestCase):
         slot = str(observation.weekday()*24 + observation.hour)
         self.assertEqual(by_id[1001]["calendar"][slot], [5.5,4,2,1,1,1])
         self.assertEqual(by_id[1002]["calendar"][slot], [None,0,0,0,1,1])
+        defaults = prepared["simulation_defaults"]
+        self.assertEqual(defaults, dict(trials=5000, volatility=10, stockSpread=10, limit=100))
+        results = prepared["trial_results"]
+        self.assertGreater(results[by_id[1001]["unit_trial"]]["average"], 0)
+        direct = next(route for route in by_id[2000]["routes"] if route["recipe_id"] == "b" and route["kind"] == "craft")
+        simulations = {name: results[slot] for name, slot in direct["trials"].items()}
+        self.assertEqual(set(simulations), {"batch", "order", "optimal"})
+        self.assertEqual(simulations["order"]["current"], 22)
+        self.assertEqual(simulations["order"]["target"], 1)
+        self.assertGreater(simulations["batch"]["profit"]["mean"], 0)
+        self.assertEqual((simulations["optimal"]["casts"], simulations["optimal"]["trials"]), (1, 5000))
+        self.assertLessEqual(simulations["optimal"]["hourlyMean"], 0.01)
         self.assertIn("screening", by_id[2000]["routes"][0])
         self.assertIn("hourly_profile", by_id[2000]["routes"][0])
         self.assertEqual(self.req("/api/dashboard",headers={"If-None-Match":prepared_headers["ETag"]})[0],304)
@@ -227,8 +239,19 @@ class HostTests(unittest.TestCase):
             self.req("/api/report", headers={"If-None-Match": headers["ETag"]})[0], 304
         )
         self.assertEqual(self.req("/api/report", method="HEAD")[:2], (200, b""))
+        cached = Path(self.temp.name) / "prepared-dashboard-v1-Forever-US-Normal-Alliance.json.gz"
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if cached.exists() and json.loads(gzip.decompress(cached.read_bytes()))["upload_revision"] == bundle["revision"]:
+                break
+            time.sleep(.05)
+        else:
+            self.fail("Ready dashboard was not saved")
         self.stop()
         self.start()
+        code, body, _ = self.req("/api/dashboard", headers={"Accept-Encoding":"gzip"})
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(gzip.decompress(body))["trial_results"], results)
         self.assertEqual(json.loads(post(bundle)[1])["status"], "unchanged")
         self.assertEqual(
             json.loads(self.req("/api/scan-queue", token=self.token)[1])["items"],

@@ -1,4 +1,9 @@
 //! Shared numeric model for published dashboard views and custom browser quantities.
+#[cfg(not(target_arch = "wasm32"))]
+mod trials;
+#[cfg(not(target_arch = "wasm32"))]
+pub use trials::TrialCache;
+
 use super::*;
 use std::collections::{BTreeMap, HashMap};
 
@@ -102,7 +107,7 @@ fn listing_detail(snapshot: &V) -> V {
     json!({"tiers":tiers, "count":listings,"mean":ratio(value,units as f64), "lowest":tiers.first().map(|r| &r[3])})
 }
 
-fn forecast(id: u64, sale_average: &V, r: &V) -> V {
+fn batch_model(id: u64, sale_average: &V, r: &V) -> V {
     let qty = &r["quantity"];
     let default_qty = |key: &str| if r[key].is_null() { qty } else { &r[key] };
     let unit = r["net_unit_value"]
@@ -114,9 +119,13 @@ fn forecast(id: u64, sale_average: &V, r: &V) -> V {
     } else {
         json!(rows(&r["outputs"]))
     };
-    let model = json!({"batch":1,"lines":r["inputs"],"proceeds":r["proceeds"],"yield":{
+    json!({"batch":1,"lines":r["inputs"],"proceeds":r["proceeds"],"yield":{
         "min":default_qty("quantity_min"),"max":default_qty("quantity_max"),"base":qty,"netPerUnit":unit,"timing":r["timing"],
-        "marketSale":sale || r["kind"] == "craft_disenchant" || r["kind"] == "disenchant","saleItems":outputs}});
+        "marketSale":sale || r["kind"] == "craft_disenchant" || r["kind"] == "disenchant","saleItems":outputs}})
+}
+
+fn forecast(id: u64, sale_average: &V, r: &V) -> V {
+    let model = batch_model(id, sale_average, r);
     simulation::simulate(&json!([model,512,10,id]),true).unwrap_or_else(|_| json!({"cost":null,"profit":null,"proceeds":null,"winPercent":null,"repeatGoldPerHour":null}))
 }
 

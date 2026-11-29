@@ -1,7 +1,7 @@
 "use strict";
 
 // Both the page and its worker use the same compiled Rust module. Each has private linear memory.
-const AuctionMath = (() => {
+function calculationEngine() {
   let instance, module, pending;
   const encoder = new TextEncoder(), decoder = new TextDecoder();
   function use(compiled) {
@@ -30,5 +30,11 @@ const AuctionMath = (() => {
     if (message.error) throw Error(message.error);
     return message.result;
   }
-  return { use, load, call, get module() { return module; }, get scalar() { return instance; } };
-})();
+  function fork() {
+    const engine = calculationEngine();
+    engine.use(module);
+    return engine;
+  }
+  return { use, load, call, fork, get module() { return module; }, get scalar() { return instance; } };
+}
+const AuctionMath = calculationEngine();

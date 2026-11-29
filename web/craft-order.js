@@ -1,6 +1,7 @@
 "use strict";
 
-function craftOrderModel(item, route, settings) {
+function craftOrderModel(item, route, settings, book = listingBook) {
+  route = route.baseRoute || route;
   return {
     itemId:item.id, routeId:routeKey(item,route), order: true,
     settings, destroys: destroys(route),
@@ -8,7 +9,7 @@ function craftOrderModel(item, route, settings) {
     target: AuctionMath.scalar.default_target(route.quantity, settings.batch),
     yield: craftYield(item, route, settings),
     lines: route.inputs.map((line) => {
-      const entry = listingBook.get(line.id);
+      const entry = book.get(line.id);
       return {
         id: line.id,
         name: line.name,
@@ -24,8 +25,8 @@ function craftOrderModel(item, route, settings) {
 }
 
 // The optimizer always uses market books, independently of the batch preview's price basis.
-function optimizerModel(item, route, settings) {
-  return {...craftOrderModel(item,route.baseRoute || route,settings),optimize:true};
+function optimizerModel(item, route, settings, book = listingBook) {
+  return {...craftOrderModel(item,route,settings,book),optimize:true};
 }
 
 function orderInputTable(lines) {
@@ -63,21 +64,21 @@ function orderInputTable(lines) {
     .join("");
 }
 
-function resolveOrderListings(model, show) {
+function resolveOrderListings(model, show, book = listingBook) {
   const lines = model.lines;
   const sales = model.optimize && model.yield.marketSale ? model.yield.saleItems : [];
   const inputs = lines.map(line => ({
     ...line,
-    snapshot: line.bound ? null : listingBook.get(line.id)?.listing_snapshot ?? null,
+    snapshot: line.bound ? null : book.get(line.id)?.listing_snapshot ?? null,
   }));
   if (show) $("sim-inputs").innerHTML = orderInputTable(inputs);
   if (model.optimize && model.yield.marketSale) {
     model.yield.refreshSale = true;
     model.yield.saleItems = sales.map(line => ({
-      ...line, unit_cost: listingBook.get(line.id)?.sale_average?.unit ?? null,
+      ...line, unit_cost: book.get(line.id)?.sale_average?.unit ?? null,
     }));
     if (show) $("sim-sales").textContent = "Auction sale estimates · " + sales.map(line => {
-      const average = listingBook.get(line.id)?.sale_average;
+      const average = book.get(line.id)?.sale_average;
       return line.name + " · " + (average ? money(average.unit) + " seven-day moving average (" +
         average.hours + " sampled hours)" : "Waiting for three completed hourly observations");
     }).join(" | ");
