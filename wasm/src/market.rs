@@ -3,24 +3,40 @@ use crate::stacks::{self, Pricer, Purchase};
 use std::collections::HashMap;
 
 #[derive(Default)]
-struct Book {
+pub(crate) struct Book {
     entries: HashMap<u64, V>,
     observed: [Vec<u64>; 2],
     prices: HashMap<u64, Pricer>,
     quotes: HashMap<(u64, u64, Option<u64>), Option<Purchase>>,
 }
-thread_local! {static BOOK:RefCell<Book>=RefCell::new(Book::default());}
-pub fn register(items: &V) -> Result<V> {
+thread_local! {
+    static BOOK: RefCell<Book> = RefCell::new(Book::default());
+    static FORECAST_BOOK: RefCell<Book> = RefCell::new(Book::default());
+}
+pub(crate) fn purchase_book(items: &V, forecast: bool) -> Result<Book> {
     let mut book = Book::default();
-    for mut item in rows(items).iter().cloned() {
+    for item in rows(items) {
         let id = uint(&item["id"]);
-        let lots = item
-            .as_object_mut()
-            .and_then(|o| o.remove("lots"))
-            .unwrap_or_default();
-        if !lots.is_null() {
-            book.prices.insert(id, Pricer::new(stacks::lots(&lots)?));
+        let snap = &item["listing_snapshot"];
+        let newer = forecast
+            && snap["observed_at"]
+                .as_u64()
+                .is_some_and(|at| at >= uint(&item["checked_at"]));
+        let (at, lots, available) = if newer {
+            (&snap["observed_at"], &snap["lots"], &snap["available"])
+        } else {
+            (&item["checked_at"], &item["lots"], &item["listed_units"])
+        };
+        if !rows(lots).is_empty() {
+            book.prices.insert(id, Pricer::new(stacks::lots(lots)?));
         }
+        let item = json!({"checked_at":at,"listed_units":available,
+            "book_source":if newer {snap["source"].as_str()} else {Some("In-game scan")},
+            "book_stale":newer && snap["stale"] == true,"auctionable":item["auctionable"],
+            "vendor_buy":item["vendor_buy"],"estimate":item["estimate"],"estimate_stale":item["estimate_stale"],
+            "estimate_source":item["estimate_source"],"estimate_at":item["estimate_at"],
+            "sale_average":if forecast {&V::Null} else {&item["sale_average"]},
+            "purchase_depth":if forecast {&V::Null} else {&item["purchase_depth"]}});
         for (times, at) in book
             .observed
             .iter_mut()
@@ -36,7 +52,12 @@ pub fn register(items: &V) -> Result<V> {
         times.sort_unstable();
         times.dedup();
     }
-    BOOK.with(|b| b.replace(book));
+    Ok(book)
+}
+pub fn register(items: &V, forecast: bool) -> Result<V> {
+    let book = purchase_book(items, forecast)?;
+    let slot = if forecast { &FORECAST_BOOK } else { &BOOK };
+    slot.with(|b| b.replace(book));
     Ok(V::Null)
 }
 pub fn percentile(d: &V, need: u64, floor: u64) -> V {
@@ -125,13 +146,117 @@ pub fn input(line: &V, entry: &V, batch: u64, floor: u64, cutoff: u64, craft: bo
         "percentile":quote["percentile"],"quote_status":quote["status"]}),
     )
 }
+impl Book {
+    fn plan(&mut self, id: u64, need: u64, vendor: Option<f64>) -> Option<Purchase> {
+        if self.quotes.len() >= 16384 {
+            self.quotes.clear();
+        }
+        *self
+            .quotes
+            .entry((id, need, vendor.map(f64::to_bits)))
+            .or_insert_with(|| self.prices.get_mut(&id)?.buy(need, 1., 1., vendor, 250000))
+    }
+
+    // One quote pays for the stacks needed by the entire batch. Listed zero stock is authoritative.
+    pub(crate) fn forecast_inputs(&mut self, lines: &V, batch: u64, cutoff: u64, craft: bool) -> V {
+        let mut inputs = Vec::new();
+        for line in rows(lines) {
+            let id = uint(&line["id"]);
+            let entry = self.entries.get(&id).unwrap_or(&V::Null);
+            let Some(need) = uint(&line["quantity"])
+                .checked_mul(batch)
+                .filter(|&n| n > 0 && n <= MAX as u64)
+            else {
+                inputs.push(update(line.clone(), json!({"source":"unpriced","cost":null,"unit_cost":null,"quote_status":"invalid_quantity"})));
+                continue;
+            };
+            let bound = entry["auctionable"] == false || line["source"] == "bound";
+            let v = vendor(line, entry, craft);
+            let fresh = entry["checked_at"]
+                .as_u64()
+                .is_some_and(|at| at > 0 && at >= cutoff)
+                && entry["book_stale"] != true;
+            let stock = if fresh {
+                entry["listed_units"].as_u64()
+            } else {
+                None
+            };
+            let short = stock.is_some_and(|n| n < need);
+            let mut priced = line.clone();
+            if !bound && fresh && (short || self.prices.contains_key(&id)) {
+                priced["listed_units"] = json!(stock);
+                priced["quote_source"] = entry["book_source"].clone();
+                priced["quote_at"] = entry["checked_at"].clone();
+                let plan = self
+                    .plan(id, need, v)
+                    .or_else(|| v.map(|p| Purchase::vendor(need, p)));
+                if let Some(plan) = plan.filter(|p| safe(p.cost)) {
+                    priced["source"] = json!(if plan.auction_units == 0 {
+                        "vendor"
+                    } else if plan.vendor_units > 0 {
+                        "mixed"
+                    } else {
+                        "listed"
+                    });
+                    priced["auction_units"] = plan.auction_units.into();
+                    priced["vendor_units"] = plan.vendor_units.into();
+                    priced["vendor_batch_cost"] = json!(plan.vendor_units as f64 * v.unwrap_or(0.));
+                    priced["purchase_budget"] = json!(plan.cost);
+                    priced["cost"] = json!(plan.cost / batch as f64);
+                    priced["unit_cost"] = json!(plan.cost / need as f64);
+                } else {
+                    priced["source"] = json!("unpriced");
+                    priced["quote_status"] = json!(if short {
+                        "insufficient"
+                    } else {
+                        "budget_overflow"
+                    });
+                    priced["cost"] = V::Null;
+                    priced["unit_cost"] = V::Null;
+                }
+            } else {
+                let expired = entry["estimate_stale"] == true
+                    || entry["estimate_at"].as_u64().is_some_and(|at| at < cutoff);
+                let scalar = entry["estimate"].as_f64().filter(|_| !bound && !expired);
+                let use_vendor = v.is_some_and(|p| scalar.is_none_or(|s| p <= s));
+                let unit = if use_vendor { v } else { scalar };
+                let budget = unit.map(|p| (p * need as f64).ceil()).filter(|p| safe(*p));
+                priced["source"] = json!(if use_vendor {
+                    "vendor"
+                } else if bound {
+                    "bound"
+                } else if budget.is_some() {
+                    "estimate"
+                } else {
+                    "unpriced"
+                });
+                priced["listed_units"] = json!(stock);
+                priced["cost"] = json!(budget.map(|p| p / batch as f64));
+                priced["unit_cost"] = json!(unit);
+                if budget.is_some() {
+                    priced["purchase_budget"] = json!(budget);
+                }
+                if !use_vendor && !bound && expired {
+                    priced["quote_status"] = json!("stale");
+                }
+                if !use_vendor && scalar.is_some() {
+                    priced["quote_at"] = entry["estimate_at"].clone();
+                    priced["quote_source"] = entry["estimate_source"].clone();
+                }
+            }
+            inputs.push(priced);
+        }
+        inputs.into()
+    }
+}
+pub fn forecast_inputs(a: &V) -> V {
+    FORECAST_BOOK
+        .with_borrow_mut(|book| book.forecast_inputs(&a[0], uint(&a[1]), uint(&a[2]), a[3] == true))
+}
 pub fn shopping(a: &V) -> V {
     BOOK.with_borrow_mut(|book| shopping_with(book, a))
 }
 fn shopping_with(book: &mut Book, a: &V) -> V {
-    if book.quotes.len() >= 16384 {
-        book.quotes.clear();
-    }
     let (item, r, c, post, cutoff) = (&a[0], &a[1], &a[2], num(&a[3]), uint(&a[4]));
     let batch = num(&c["batch"]);
     let kind = r["kind"].as_str().unwrap_or("");
@@ -171,14 +296,13 @@ fn shopping_with(book: &mut Book, a: &V) -> V {
         let id = uint(&line["id"]);
         let entry = book.entries.get(&id).unwrap_or(&V::Null);
         let at = uint(&entry["checked_at"]);
-        let fresh = at > 0 && at >= cutoff;
+        let fresh = at > 0 && at >= cutoff && entry["book_stale"] != true;
         let need = uint(&line["quantity"]) * batch as u64;
         let v = vendor(line, entry, kind.starts_with("craft"));
+        let listed = entry["listed_units"].clone();
+        let source_label = entry["book_source"].clone();
         let plan = if fresh && line["source"] != "bound" && entry["auctionable"] != false {
-            *book
-                .quotes
-                .entry((id, need, v.map(f64::to_bits)))
-                .or_insert_with(|| book.prices.get_mut(&id)?.buy(need, 1., 1., v, 250000))
+            book.plan(id, need, v)
         } else {
             None
         }
@@ -189,6 +313,8 @@ fn shopping_with(book: &mut Book, a: &V) -> V {
             let auction_cost = plan.cost - vendor_cost;
             fixed += vendor_cost;
             if plan.auction_units > 0 {
+                priced["quote_source"] = source_label;
+                priced["quote_at"] = json!(at);
                 priced["auction_units"] = plan.auction_units.into();
                 auction += auction_cost;
                 observe(at);
@@ -205,7 +331,7 @@ fn shopping_with(book: &mut Book, a: &V) -> V {
             };
             (source, Some(plan.cost))
         } else {
-            let insufficient = fresh && uint(&entry["listed_units"]) < need;
+            let insufficient = fresh && uint(&listed) < need;
             short |= insufficient;
             if issue.is_empty() {
                 issue = format!(
@@ -220,7 +346,7 @@ fn shopping_with(book: &mut Book, a: &V) -> V {
             }
             ("unpriced", None)
         };
-        inputs.push(update(priced,json!({"source":source,"cost":cost.map(|x|x/batch),"unit_cost":cost.map(|x|x/need as f64),"listed_units":if fresh{&entry["listed_units"]}else{&V::Null}})));
+        inputs.push(update(priced,json!({"source":source,"cost":cost.map(|x|x/batch),"unit_cost":cost.map(|x|x/need as f64),"listed_units":if fresh{&listed}else{&V::Null}})));
     }
     let cost = issue.is_empty().then_some(fixed + auction);
     if issue.is_empty() && !out.is_some_and(safe) {

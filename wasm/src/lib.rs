@@ -31,7 +31,7 @@ fn dispatch(command: &V) -> Result<V> {
     let a = &command["args"];
     Ok(match command["op"].as_str().unwrap_or("") {
         "archiveSeries" => prepared::series(&a[0], &a[1], uint(&a[2]), a[3].as_u64(), &a[4]),
-        "register" => return market::register(&a[0]),
+        "register" => return market::register(&a[0], a[1] == true),
         "simulate" => return simulation::simulate(a, false),
         "forecast" => simulation::simulate(a, true).unwrap_or_else(|_| json!({"cost":null,"proceeds":null,"profit":null,"winPercent":null,"repeatGoldPerHour":null})),
         "optimize" => return optimize::optimize(a),
@@ -58,6 +58,7 @@ fn dispatch(command: &V) -> Result<V> {
             uint(&a[4]),
             a[5] == true,
         ),
+        "forecastInputs" => market::forecast_inputs(a),
         "priceRoute" => market::price_route(a),
         "summary" => market::summary(&a[0], &a[1], &a[2]),
         "bestHour" => history::best(&history::samples(&a[0]), a[1] == true),

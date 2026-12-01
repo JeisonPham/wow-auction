@@ -130,8 +130,23 @@ fn batch_model(id: u64, sale_average: &V, r: &V) -> V {
 }
 
 fn forecast(id: u64, sale_average: &V, r: &V) -> V {
-    let model = batch_model(id, sale_average, r);
-    simulation::simulate(&json!([model,512,10,id]),true).unwrap_or_else(|_| json!({"cost":null,"profit":null,"proceeds":null,"winPercent":null,"repeatGoldPerHour":null}))
+    let mut model = batch_model(id, sale_average, r);
+    if let Some(lines) = r.get("forecast_inputs") {
+        model["lines"] = lines.clone();
+    }
+    let lines = rows(&model["lines"]);
+    let stock = if lines.iter().any(|l| l["quote_status"] == "insufficient") {
+        "insufficient"
+    } else if lines.iter().any(|l| l["cost"].is_null()) {
+        "unknown"
+    } else if r["stock"] == "insufficient" || lines.iter().any(|l| l["source"] == "estimate") {
+        "estimated"
+    } else {
+        r["stock"].as_str().unwrap_or("estimated")
+    };
+    let mut result = simulation::simulate(&json!([model,512,10,id]),true).unwrap_or_else(|_| json!({"cost":null,"profit":null,"proceeds":null,"winPercent":null,"repeatGoldPerHour":null}));
+    result["stock"] = json!(stock);
+    result
 }
 
 pub fn dashboard(report: &mut V, mut archive: V) {

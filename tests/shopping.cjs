@@ -107,6 +107,34 @@ assert.equal(
   ).cost,
   11,
 );
+// The one-craft forecast and custom batches price the actual order. A fresh Blizzard
+// book can price a forecast while the in-game shopping list retains its own scan.
+const forecastOre = {id:1,name:"Ore",estimate:9300,estimate_source:"Public DBRecent",estimate_at:205,
+  checked_at:100,lots:[[1,9900,2]],listed_units:2,
+  listing_snapshot:{source:"Blizzard Auction House",observed_at:200,available:12,lots:[[4,12000,2],[1,6000,4]]}};
+const line = {id:1,quantity:2,name:"Ore",source:"checked",unit_cost:9300,cost:18600};
+const forBatch = (batch,entry = forecastOre,cutoff = 150,craft = true) => {
+  engine.call("register",[entry],true);
+  return engine.call("forecastInputs",[line],batch,cutoff,craft)[0];
+};
+let pricedOre = forBatch(1);
+assert.equal(pricedOre.purchase_budget,12000); // Two singles tie the buyout of a four-stack.
+assert.equal(pricedOre.quote_source,"Blizzard Auction House");
+assert.equal(forBatch(5).purchase_budget,36000); // Eight at 30s and two at 60s.
+assert.equal(forBatch(5).unit_cost,3600);
+assert.equal(forBatch(7).cost,null);
+assert.equal(forBatch(7).quote_status,"insufficient");
+pricedOre = forBatch(7,{...forecastOre,vendor_buy:4000});
+assert.deepEqual([pricedOre.source,pricedOre.purchase_budget,pricedOre.auction_units,pricedOre.vendor_units],
+  ["mixed",48000,8,6]);
+assert.equal(forBatch(7,{...forecastOre,vendor_buy:4000},150,false).cost,null);
+assert.equal(forBatch(1,{...forecastOre,listing_snapshot:{...forecastOre.listing_snapshot,available:0,lots:[]}}).cost,null);
+assert.equal(forBatch(1,{...forecastOre,listing_snapshot:{...forecastOre.listing_snapshot,lots:[]}}).source,"estimate");
+assert.equal(forBatch(1,forecastOre,201).cost,18600);
+assert.equal(forBatch(1,forecastOre,206).cost,null);
+assert.equal(forBatch(1,{...forecastOre,estimate_stale:true},201).cost,null);
+assert.equal(forBatch(1,{...forecastOre,estimate_stale:true,vendor_buy:9000},201).source,"vendor");
+assert.equal(forBatch(1,{...forecastOre,auctionable:false}).cost,null);
 const depth = {source: "In-game item check", observed_at: 100, available: 10, levels: [[8, 3, 2], [10, 11, 1]]};
 assert.equal(percentilePurchase(depth, 8, 0).budget, 12);
 assert.equal(percentilePurchase(depth, 1, 90).budget, 11);

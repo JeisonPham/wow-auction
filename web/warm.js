@@ -30,9 +30,11 @@ function publishedTrial(model, trials, volatility, snapshot = report, book = lis
     return model.target === AuctionMath.scalar.default_target(route.quantity,1) ? publishedResult(route.trials.order,snapshot) : null;
   }
   // A different purchase basis can change every line even when the batch total happens to match.
-  return model.batch === 1 && model.lines === route.inputs && model.postage === 0 &&
+  const slot = model.lines === route.forecast_inputs ? route.trials.forecast_batch :
+    model.lines === route.inputs ? route.trials.batch : null;
+  return model.batch === 1 && model.postage === 0 &&
     model.yield.returnStack == null && model.bankroll == null && model.proceeds === route.proceeds
-    ? publishedResult(route.trials.batch,snapshot) : null;
+    ? publishedResult(slot,snapshot) : null;
 }
 function publishedOptimal(item, route, c, bankroll, snapshot = report) {
   const d = snapshot?.simulation_defaults;
@@ -97,7 +99,7 @@ function trialKey(model, trials, volatility) {
       y,c.mail && [c.post,c.back,c.returns],inputs]);
   }
   return JSON.stringify([model.unitOnly ? "unit" : "batch",seed,model.batch,model.postage,model.proceeds,
-    model.bankroll,y,model.lines.map(l => [l.id,l.quantity,l.source,l.unit_cost,l.cost,l.listed_units,l.vendor_batch_cost,l.auction_units])]);
+    model.bankroll,y,model.lines.map(l => [l.id,l.quantity,l.source,l.unit_cost,l.cost,l.purchase_budget,l.listed_units,l.vendor_batch_cost,l.auction_units])]);
 }
 function unitModel(item) {
   return {itemId:item.id,unitOnly:true,batch:1,postage:0,proceeds:null,
@@ -188,7 +190,7 @@ function* trialModels(snapshot, book, engine, orders, forecasts, reuse) {
         }
         if (!shared) continue;
         yield craftOrderModel(item,base,c,book);
-        let raw = base;
+        let raw = (p.pricing || "forecast") === "forecast" ? forecastBatchRoute(base,c,snapshot,engine) : base;
         if (["listings","percentile"].includes(p.pricing)) {
           raw = {...base,...purchaseVariant(item,base,c,p,snapshot,engine)};
         }
@@ -386,7 +388,7 @@ function refreshOpenSimulation() {
     const model = old.optimize ? optimizerModel(item,route,c,itemBankroll(item.id)) : craftOrderModel(item,route,c);
     openSimulation(item.name,model,[],report.generated_at,true);
   } else {
-    const raw = route.forecast ? base : route;
+    const raw = route.forecast ? route.batchQuote ?? base : route;
     const batch = summary(item,raw,c);
     openSimulation(raw.name,batchModel(item,raw,c,batch),batch.shortages,report.generated_at,true);
   }

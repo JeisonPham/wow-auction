@@ -19,7 +19,7 @@ pub(super) type Published = RwLock<Option<Arc<Snapshot>>>;
 // must not be served on restart while a replacement is being calculated.
 fn cache_file(c: &Config) -> String {
     format!(
-        "prepared-dashboard-v3-{}-{}-{}h.json.gz",
+        "prepared-dashboard-v4-{}-{}-{}h.json.gz",
         c.region, c.market, c.sale_horizon
     )
 }

@@ -684,8 +684,15 @@ function priceObservation(item) {
   ].filter(Boolean).join(" · ");
 }
 function lineBasis(line, route) {
+  const observation = [line.quote_source, line.quote_at ? age(line.quote_at) : ""].filter(Boolean).join(" · ");
   if (line.source === "mixed") return line.auction_units + " from auction + " + line.vendor_units +
-    " from vendor (" + money(line.vendor_batch_cost) + " vendor spend per batch)";
+    " from vendor (" + money(line.vendor_batch_cost) + " vendor spend per batch)" + (observation ? " · " + observation : "");
+  if ((line.source === "listed" || line.source === "checked") && line.auction_units != null)
+    return line.auction_units + " auction units purchased" + (observation ? " · " + observation : "");
+  if (line.quote_status === "insufficient" && !route.percentileMode)
+    return "Insufficient listed quantity" + (observation ? " · " + observation : "");
+  if (line.source === "estimate" && line.quote_source) return "Planning estimate · " + observation;
+  if (line.quote_status === "stale") return "Needs a fresh reagent quote";
   if (route.percentileMode && line.quote_status) {
     if (line.source === "vendor" || line.source === "bound") return line.source;
     if (line.source === "percentile") {
@@ -799,7 +806,7 @@ function openSimulation(name, model, shortages, at, preserveDraft = false) {
   $("sim-stock-spread").value = saved.simulation?.stockSpread ?? 10;
   $("sim-columns").innerHTML = (model.order
     ? ["Reagent", "Per cast", "Auction listings", "Vendor / unit"]
-    : ["Item", "Quantity", "Quote per unit", "Source"]).map(label => "<th>" + label + "</th>").join("");
+    : ["Item", "Quantity", model.unitOnly ? "Quote per unit" : "Cost per required unit", "Source"]).map(label => "<th>" + label + "</th>").join("");
   $("sim-sales").textContent = "";
   $("sim-assumptions").textContent = model.optimize
     ? "Each trial prices the entire order. Auction sale prices vary around the smoothed hourly forecast. The default 10% setting uses each output’s measured spread, or 10% with limited history. Changing the setting scales the measured spread proportionally. Vendor prices are fixed. Unfilled orders earn zero and filled orders assume the output sells. Gold/hour counts this order once over at least one hour, including its crafting time and cooldowns."
@@ -819,8 +826,9 @@ function openSimulation(name, model, shortages, at, preserveDraft = false) {
         esc(
           {
             percentile: line.source === "percentile" ? "P" + (+line.percentile.toFixed(2)) + " · " + line.depth.source : "Quantity percentile",
-            checked: "In-game scan",
-            estimate: listingBook.get(line.id)?.estimate_source || report.tsm.source,
+            checked: line.auction_units != null ? lineBasis(line,{}) : "In-game scan",
+            listed: lineBasis(line,{}),
+            estimate: line.quote_source ? lineBasis(line,{}) : listingBook.get(line.id)?.estimate_source || report.tsm.source,
             vendor: "Vendor",
             mixed: line.source === "mixed" ? lineBasis(line, {}) : "",
           }[line.source],
@@ -1120,7 +1128,12 @@ function purchaseVariant(i,r,c,p,snapshot,engine,cutoff) {
 }
 function pricedRoute(i, r, preferences = prefs()) {
   const basis = preferences.pricing || "forecast";
-  if (basis === "forecast") return forecastRoute(i, r);
+  if (basis === "forecast") {
+    const screen = forecastRoute(i, r);
+    if (!r.inputs) return screen; // The overview carries only the precomputed one-run results.
+    const batchQuote = forecastBatchRoute(r,calc(i,r,preferences));
+    return batchQuote === r ? screen : {...screen, inputs:batchQuote.inputs, batchQuote};
+  }
   if (!["listings", "percentile"].includes(basis)) return r;
   const c = calc(i, r, preferences);
   const age = basis === "percentile" ? (report.depth_max_age ?? 21600) : (report.shopping_max_age ?? 900);
@@ -1136,6 +1149,26 @@ function pricedRoute(i, r, preferences = prefs()) {
   const route = {...r, ...patch, baseRoute:r};
   variants.set(preferences, {key, route});
   return route;
+}
+// Price the selected batch independently of the one-craft table ranking.
+const forecastBatches = new WeakMap();
+function forecastBatchRoute(base,c,snapshot = report,engine = AuctionMath) {
+  const cached = forecastBatches.get(base);
+  if (cached?.batch === c.batch && cached.snapshot === snapshot) return cached.quote;
+  let inputs = base.forecast_inputs;
+  if (c.batch !== 1 && (snapshot.prepared_at != null || inputs)) {
+    registerListings(snapshot,engine,true);
+    const cutoff = Math.max(0,(snapshot.prepared_at ?? snapshot.generated_at) - (snapshot.depth_max_age ?? 21600));
+    inputs = engine.call("forecastInputs",base.inputs,c.batch,cutoff,base.kind.startsWith("craft"));
+  }
+  if (!inputs) return base;
+  const spend = inputs.every(l => Number.isFinite(l.cost))
+    ? inputs.reduce((sum,l) => sum + (l.purchase_budget ?? Math.round(l.cost*c.batch)),0) : null;
+  const stock = inputs.some(l => l.quote_status === "insufficient") ? "insufficient" :
+    spend == null ? "unknown" : base.screening?.stock ?? base.stock;
+  const quote = {...base, inputs, stock, purchaseBudget:spend, cost:spend == null ? null : spend/c.batch};
+  forecastBatches.set(base,{batch:c.batch,snapshot,quote});
+  return quote;
 }
 function forecastRoute(item, route, cache = forecastQuotes, reuse) {
   const sigma = saved.simulation?.volatility ?? 10;
@@ -1153,7 +1186,7 @@ function forecastRoute(item, route, cache = forecastQuotes, reuse) {
     }
     const output = craftYield(item, route, {mail: false});
     if (range) Object.assign(output, range);
-    const model = {batch: 1, lines: route.inputs, proceeds: route.proceeds, yield: output};
+    const model = {batch: 1, lines: route.forecast_inputs ?? route.inputs, proceeds: route.proceeds, yield: output};
     const results = reuse?.cache ?? trialCache;
     const key = "screen/" + trialKey({...model,itemId:item.id},512,sigma);
     forecast = results.get(key) || reuse?.previousCache?.get(key) || AuctionMath.call("forecast",model,512,sigma,item.id);
@@ -1161,7 +1194,7 @@ function forecastRoute(item, route, cache = forecastQuotes, reuse) {
   }
   const timing = route.timing && {...route.timing, ...forecast.meanTiming, gold_per_hour: forecast.repeatGoldPerHour};
   const priced = {
-    ...route, forecast, baseRoute: route, timing,
+    ...route, forecast, baseRoute: route, timing, stock:forecast.stock ?? route.screening?.stock ?? route.stock,
     cost: forecast.cost, proceeds: forecast.proceeds, profit: forecast.profit,
   };
   cache.set(route, {key: cacheKey, route: priced});
@@ -1170,11 +1203,12 @@ function forecastRoute(item, route, cache = forecastQuotes, reuse) {
 function basisText(r) {
   if (r.pendingForecast) return "Preparing the one-run forecast with your saved settings.";
   const sale = r.kind === "craft_auction" || destroys(r) ? " Auction proceeds use each output’s smoothed hourly forecast." : "";
-  if (r.forecast) return "Monte Carlo forecast from 512 one-run trials at " + (saved.simulation?.volatility ?? 10) + "% price deviation. Assumes the quoted inputs can be bought." + sale;
+  if (r.forecast) return "Monte Carlo forecast from 512 one-run trials at " + (saved.simulation?.volatility ?? 10) + "% price deviation. Reagents use the stack buyouts needed for the order, available vendor prices, or a labeled planning estimate." + sale;
   if (r.percentileMode) return "Quantity percentile budgets each reagent at its selected unit price." + sale;
   return (r.shopping ? "Current reagent listing prices for this batch." : "Latest available reagent prices. In-game prices are unit-weighted averages.") + sale;
 }
 function summary(i, r, c) {
+  if (r.batchQuote) r = {...r,cost:r.batchQuote.cost,purchaseBudget:r.batchQuote.purchaseBudget};
   return AuctionMath.call("summary", itemForPricing(i), routeForPricing(r), c);
 }
 function batchTiming(r, b) {
@@ -1419,7 +1453,7 @@ main.onclick = async (e) => {
   } else if (btn.hasAttribute("data-sim-craft")) {
     const el = btn.closest(".route");
     const { i, r } = rows[Number(el.dataset.idx)];
-    const route = r?.forecast ? r.baseRoute : r || i.routes[Number(el.dataset.route)];
+    const route = r?.forecast ? r.batchQuote ?? r.baseRoute : r || i.routes[Number(el.dataset.route)];
     const c = calc(i, route);
     const batch = summary(i, route, c);
     openSimulation(

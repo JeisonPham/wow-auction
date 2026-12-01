@@ -129,7 +129,7 @@ function purchaseBreakdown(r, c) {
     return `<li><div class="cost-label"><span>${itemLink(l.id,l.name)} × ${(AuctionMath.scalar.batch_units(l.quantity, c.batch)).toLocaleString()}</span>
       <strong>${money(cost)}${share != null ? " · " + Math.round(share) + "%" : ""}</strong></div>
       ${share != null ? `<div class="cost-track"><i style="width:${share}%"></i></div>` : ""}
-      <small>${esc(lineBasis(l, r))} · ${money(l.unit_cost)} each</small></li>`;
+      <small>${esc(lineBasis(l, r))} · ${money(l.unit_cost)} ${l.auction_units != null ? "per required unit" : "each"}</small></li>`;
   });
   return '<ul class="cost-list">' + lines.join("") + "</ul>";
 }
@@ -197,7 +197,7 @@ function fullRoute(item, r) {
         ${r.advice ? "<p>" + esc(r.advice) + "</p>" : ""}
       </section>
       <section class="route-panel"><h2>Purchase breakdown</h2>${purchaseBreakdown(r, c)}
-        <p class="hint">${esc(r.stock)} · ${esc(basisText(r))}</p>
+        <p class="hint">${esc(r.batchQuote?.stock ?? r.stock)} · ${esc(basisText(r))}</p>
         ${b.shortages.length ? '<p class="estimated">Stock shortage · ' + esc(b.shortages.join(" / ")) + "</p>" : ""}
         <h3>Batch settings</h3><div class="route-fields">
           <label>Batch size override<input type="number" data-field="batch" min="1" max="10000" placeholder="${saved.batchSize}" value="${validBatch(override) ? override : ""}"></label>

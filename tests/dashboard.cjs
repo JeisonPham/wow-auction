@@ -144,7 +144,7 @@ const trialResults = [
 ];
 items[0].unit_trial = 0;
 route.trials = {batch:1,order:2,optimal:3};
-let publishTrials = true, cloneSnapshot = false, workerJobs = 0, holdNextJob, releaseJob;
+let preparedAt, publishTrials = true, cloneSnapshot = false, workerJobs = 0, holdNextJob, releaseJob;
 w.TextEncoder = TextEncoder;
 w.TextDecoder = TextDecoder;
 w.WebAssembly = WebAssembly;
@@ -168,6 +168,7 @@ w.fetch = async (url) => {
     json: async () => ({
       ...(publishTrials ? {simulation_defaults:simDefaults,trial_results:trialResults} : {}),
       generated_at: at,
+      prepared_at: preparedAt,
       uploaded_at: at,
       desktop_port: 5800,
       catalog: { recipes: 2051, characters: 1, build: "fixture" },
@@ -944,6 +945,30 @@ async function runSimulation() {
     for (let i=0;i<600 && !cold.document.querySelector("#trial-progress").hidden;i++) await wait();
     assert.ok(cold.document.querySelector("#trial-progress").hidden);
   } finally { cold.close(); }
+  // A route's selected batch, purchase breakdown and simulation must agree on the stack spend.
+  preparedAt = at;
+  route.forecast_inputs = [{...route.inputs[0],source:"listed",quote_source:"Blizzard Auction House",
+    quote_at:at,auction_units:3,vendor_units:0,vendor_batch_cost:0,purchase_budget:6,unit_cost:2,cost:6}];
+  orderBook[1001] = {source:"Blizzard Auction House",observed_at:at+2,stale:false,
+    available:6,lots:[[1,2,3],[1,20,3]]};
+  await refreshAndWait();
+  visit("/#professions");
+  planning.value = "forecast";
+  planning.dispatchEvent(new w.Event("input"));
+  visit("/route?item=2000&exit=craft&path=direct&recipe=b&from=professions");
+  const batchField = () => d.querySelector('[data-field="batch"]');
+  batchField().value = 2;
+  batchField().dispatchEvent(new w.Event("change",{bubbles:true}));
+  const mail = d.querySelector('[data-field="mail"]');
+  if (mail.checked) mail.click();
+  assert.match(d.querySelector(".cost-label").textContent,/Ore × 6\s+66c/);
+  assert.match(d.querySelector(".route-report").textContent,/6 auction units purchased · Blizzard Auction House/);
+  d.querySelector("[data-sim-craft]").click();
+  assert.match(d.querySelector("#sim-inputs").textContent,/Ore6(11c).*Blizzard Auction House/);
+  d.querySelector("#sim-volatility").value = 0;
+  d.querySelector("#sim-gold").value = "";
+  assert.match(await runSimulation(),/Mean batch cost66c/);
+  dialog.close();
   console.log(
     "Dashboard search, pagination, profit filters, routes, batch shortage, postage, clipboard and offline retention passed",
   );

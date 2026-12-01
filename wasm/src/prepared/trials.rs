@@ -49,6 +49,23 @@ impl Build<'_> {
         index
     }
 
+    fn batch(&mut self, mut model: V, seed: u64) -> usize {
+        if rows(&model["lines"])
+            .iter()
+            .all(|l| l["cost"].is_number() && l["unit_cost"].is_number())
+        {
+            // A new scan with identical costs should not rerun 5,000 trials for a new timestamp.
+            for line in model["lines"].as_array_mut().into_iter().flatten() {
+                let object = line.as_object_mut().unwrap();
+                object.remove("quote_at");
+                object.remove("quote_source");
+            }
+            self.add(Operation::Simulate, model, seed)
+        } else {
+            self.unavailable("A price is needed for every reagent in this batch.")
+        }
+    }
+
     fn unavailable(&mut self, message: impl Into<String>) -> usize {
         self.add(Operation::Unavailable, V::String(message.into()), 0)
     }
@@ -149,6 +166,10 @@ impl TrialCache {
             next: Self::default(),
             pending: Vec::new(),
         };
+        let cutoff = uint(&report["prepared_at"])
+            .saturating_sub(report["depth_max_age"].as_u64().unwrap_or(21600));
+        let mut purchase_book =
+            market::purchase_book(&report["items"], true).expect("validated listings");
         let items = report["items"].as_array_mut().expect("dashboard items");
         let books = items
             .iter()
@@ -167,26 +188,24 @@ impl TrialCache {
                     "lines":[{"id":id,"source":"estimate","quantity":1,"unit_cost":item["estimate"]}]}),id));
             }
             let sale_average = item["sale_average"].clone();
-            for r in item["routes"]
-                .as_array_mut()
-                .into_iter()
-                .flatten()
-                .filter(|r| {
-                    matches!(
-                        r["kind"].as_str(),
-                        Some("craft" | "craft_auction" | "craft_disenchant")
-                    )
-                })
-            {
-                let batch = batch_model(id, &sale_average, r);
+            for r in item["routes"].as_array_mut().into_iter().flatten() {
+                let craft = r["kind"].as_str().is_some_and(|s| s.starts_with("craft"));
+                let inputs = purchase_book.forecast_inputs(&r["inputs"], 1, cutoff, craft);
+                r.as_object_mut().unwrap().remove("forecast_inputs");
+                if inputs != r["inputs"] {
+                    r["forecast_inputs"] = inputs;
+                }
+                if !craft {
+                    continue;
+                }
+                let mut batch = batch_model(id, &sale_average, r);
                 let mut y = batch["yield"].clone();
-                let batch_slot = if rows(&r["inputs"])
-                    .iter()
-                    .all(|l| l["cost"].is_number() && l["unit_cost"].is_number())
-                {
-                    build.add(Operation::Simulate, batch, id)
+                let batch_slot = build.batch(batch.clone(), id);
+                let forecast_slot = if let Some(lines) = r.get("forecast_inputs") {
+                    batch["lines"] = lines.clone();
+                    build.batch(batch, id)
                 } else {
-                    build.unavailable("A price is needed for every reagent in this batch.")
+                    batch_slot
                 };
                 let (order, optimal) = match order_lines(r, &books, false) {
                     Ok(lines) => {
@@ -220,7 +239,7 @@ impl TrialCache {
                         (slot, slot)
                     }
                 };
-                r["trials"] = json!({"batch":batch_slot,"order":order,"optimal":optimal});
+                r["trials"] = json!({"batch":batch_slot,"forecast_batch":forecast_slot,"order":order,"optimal":optimal});
             }
         }
         build.calculate();
@@ -233,6 +252,30 @@ impl TrialCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reagent_forecast_prices_available_stacks_in_the_published_report() {
+        // 10 units at 30s, followed by 90 at 1g. The checked mean is 93s.
+        let route = json!({"kind":"craft","quantity":1,"proceeds":100000,"inputs":[
+            {"id":1,"quantity":2,"source":"checked","cost":18600,"unit_cost":9300}]});
+        let mut report = json!({"prepared_at":2000,"depth_max_age":900,"items":[
+            {"id":1,"estimate":9300,"estimate_at":1900,"estimate_stale":false,"routes":[],
+             "listing_snapshot":{"source":"In-game item check","observed_at":1900,"available":100,"lots":[[1,3000,10],[1,10000,90]]}},
+            {"id":2,"routes":[route]}]});
+        let mut cache = TrialCache::default();
+        cache.update(&mut report);
+        dashboard(&mut report, json!({"items":{}}));
+        let craft = &report["items"][1]["routes"][0];
+        assert_eq!(craft["forecast_inputs"][0]["purchase_budget"], 6000.);
+        assert_eq!(
+            craft["forecast_inputs"][0]["quote_source"],
+            "In-game item check"
+        );
+        assert_eq!(craft["inputs"][0]["cost"], 18600);
+        assert!((craft["screening"]["cost"].as_f64().unwrap() - 6000.).abs() < 100.);
+        let result = &report["trial_results"][uint(&craft["trials"]["forecast_batch"]) as usize];
+        assert!((result["average"].as_f64().unwrap() - 6000.).abs() < 100.);
+    }
 
     #[test]
     fn reuse_and_reprice_routes_from_the_same_market_generation() {

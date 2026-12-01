@@ -257,7 +257,10 @@ class HostTests(unittest.TestCase):
         optimal = overview["trial_results"][str(summary["trials"]["optimal"])]
         for key in ("casts", "profit", "hourlyMean", "hourlyStd", "p5", "winPercent", "fillPercent", "recordedSpend"):
             self.assertEqual(optimal[key], simulations["optimal"][key])
-        self.assertEqual(set(simulations), {"batch", "order", "optimal"})
+        self.assertEqual(set(simulations), {"batch", "forecast_batch", "order", "optimal"})
+        self.assertEqual(direct["forecast_inputs"][0]["purchase_budget"], 22)
+        self.assertEqual(direct["forecast_inputs"][0]["auction_units"], 4)
+        self.assertAlmostEqual(simulations["forecast_batch"]["average"], 22.5, delta=0.5)
         self.assertEqual(simulations["order"]["current"], 22)
         self.assertEqual(simulations["order"]["target"], 1)
         self.assertGreater(simulations["batch"]["profit"]["mean"], 0)
@@ -281,7 +284,7 @@ class HostTests(unittest.TestCase):
             self.req("/api/report", headers={"If-None-Match": headers["ETag"]})[0], 304
         )
         self.assertEqual(self.req("/api/report", method="HEAD")[:2], (200, b""))
-        cached = Path(self.temp.name) / "prepared-dashboard-v3-Forever-US-Normal-Alliance-6h.json.gz"
+        cached = Path(self.temp.name) / "prepared-dashboard-v4-Forever-US-Normal-Alliance-6h.json.gz"
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             if cached.exists() and json.loads(gzip.decompress(cached.read_bytes()))["upload_revision"] == bundle["revision"]:

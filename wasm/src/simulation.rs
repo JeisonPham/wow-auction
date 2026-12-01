@@ -29,6 +29,7 @@ struct Line {
     cost: Option<f64>,
     vendor: Option<f64>,
     vendor_batch_cost: Option<f64>,
+    purchase_budget: Option<f64>,
     lots: Vec<Lot>,
     listed_units: Option<u64>,
 }
@@ -472,8 +473,10 @@ pub fn simulate(a: &V, forecast: bool) -> Result<V> {
         for l in &auction {
             let factor = draws.price(l.id, &mut rng, sigma);
             let p = l.unit_cost.unwrap_or(0.) * factor;
-            if let Some(vendor) = l.vendor_batch_cost {
-                let auction = (batch * l.cost.unwrap_or(0.) - vendor).round();
+            if l.vendor_batch_cost.is_some() || l.purchase_budget.is_some() {
+                let vendor = l.vendor_batch_cost.unwrap_or(0.);
+                let auction =
+                    (l.purchase_budget.unwrap_or(batch * l.cost.unwrap_or(0.)) - vendor).round();
                 cost += vendor + (auction * factor).ceil();
             } else if m.unit_only {
                 cost = p
