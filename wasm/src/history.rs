@@ -141,7 +141,11 @@ pub(crate) fn profile_with_costs(a: &V, mut observe: impl FnMut(u64, f64)) -> V 
         if !vendor_sale && !outputs.is_empty() {
             if let Some(g) = outputs
                 .iter()
-                .map(|(id, qty)| Some(quotes.get(id.as_str())?[1].as_f64()? * qty))
+                .map(|(id, qty)| {
+                    let row = quotes.get(id.as_str())?;
+                    row[1].as_f64()?;
+                    Some(row.get(3).unwrap_or(&row[1]).as_f64()? * qty)
+                })
                 .sum::<Option<f64>>()
             {
                 sales.push((hour, (g * 323. / 400.).floor() * batch))

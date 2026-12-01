@@ -8,7 +8,7 @@ pub use trials::TrialCache;
 use super::*;
 use std::collections::{BTreeMap, HashMap};
 
-// Archive rows: UTC timestamp, unit price, available units, auction count, cumulative price levels.
+// Public archive rows: UTC timestamp, unit price, stock, auction count, ladder, optional sale quote.
 // Complete market scans share their empty hours instead of repeating them for every catalog item.
 pub fn series(data: &V, coverage: &V, need: u64, floor: Option<u64>, books: &V) -> V {
     let mut result: BTreeMap<_, _> = rows(coverage)
@@ -35,7 +35,11 @@ pub fn series(data: &V, coverage: &V, need: u64, floor: Option<u64>, books: &V) 
                     });
             }
         }
-        result.insert(uint(&r[0]), json!([r[0], unit, budget]));
+        let mut quote = vec![r[0].clone(), json!(unit), json!(budget)];
+        if let Some(sale) = r.get(5) {
+            quote.push(sale.clone());
+        }
+        result.insert(uint(&r[0]), V::Array(quote));
     }
     V::Array(result.into_values().collect())
 }
@@ -153,7 +157,8 @@ pub fn dashboard(report: &mut V, mut archive: V) {
         .collect();
     for item in items.iter_mut() {
         let id = uint(&item["id"]);
-        let raw = &data[id.to_string()];
+        let key = id.to_string();
+        let raw = &data[&key];
         let activity = supply_demand::profile(
             &item["listing_snapshot"],
             raw,
@@ -178,6 +183,19 @@ pub fn dashboard(report: &mut V, mut archive: V) {
         if !item["listing_snapshot"].is_null() {
             item["listing_detail"] = listing_detail(&item["listing_snapshot"]);
         }
+        // Exact depth observation times and sources were needed for supply/demand.
+        // Strip them before sharing the same compact history with charts and browsers.
+        if let Some(hours) = data.get_mut(&key).and_then(V::as_array_mut) {
+            for entry in hours {
+                let row = entry.as_array_mut().unwrap();
+                if row.len() >= 7 {
+                    row.drain(5..7);
+                }
+            }
+        }
+    }
+    for item in items.iter_mut() {
+        let id = uint(&item["id"]);
         let sale_average = item["sale_average"].clone();
         for r in item["routes"].as_array_mut().into_iter().flatten() {
             r["screening"] = forecast(id, &sale_average, r);
@@ -240,12 +258,8 @@ pub fn dashboard(report: &mut V, mut archive: V) {
     }
     for item in items {
         let key = uint(&item["id"]).to_string();
-        if let Some(mut raw) = data.as_object_mut().and_then(|map| map.remove(&key)) {
+        if let Some(raw) = data.as_object_mut().and_then(|map| map.remove(&key)) {
             if !rows(&raw).is_empty() {
-                // Exact scan times and sources are only needed to compare books on the server.
-                for row in raw.as_array_mut().into_iter().flatten() {
-                    row.as_array_mut().unwrap().truncate(5);
-                }
                 item["hours"] = raw;
             }
         }

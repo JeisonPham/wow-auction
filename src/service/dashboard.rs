@@ -15,10 +15,11 @@ pub(super) struct Snapshot {
 }
 pub(super) type Published = RwLock<Option<Arc<Snapshot>>>;
 
-// Bump the file version when a new dashboard cannot render the previous payload.
+// Version the prepared values as well as the wire format. Old pricing models
+// must not be served on restart while a replacement is being calculated.
 fn cache_file(c: &Config) -> String {
     format!(
-        "prepared-dashboard-v2-{}-{}-{}h.json.gz",
+        "prepared-dashboard-v3-{}-{}-{}h.json.gz",
         c.region, c.market, c.sale_horizon
     )
 }

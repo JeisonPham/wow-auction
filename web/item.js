@@ -55,7 +55,21 @@ function itemRoutesPanel(item) {
 }
 
 const saleForecastMethods = ["6-hour half-life", "3-hour half-life", "12-hour half-life", "Latest quote", "Trimmed seven-day average"];
-function saleForecastPanel(model) {
+function lastSaleQuote(model) {
+  if (model?.last_quote_unit == null) return "";
+  return "Latest forecast input · " + money(model.last_quote_unit) + " per unit · " +
+    [model.last_quote_source, "hour starting " + timestamp(model.last_quote_at)].filter(Boolean).join(" · ");
+}
+function saleAskComparison(item) {
+  const ask = item?.listing_detail?.lowest;
+  const forecast = item?.sale_average?.unit;
+  if (!(ask > 0 && forecast > 0) || item.listing_snapshot?.stale !== false) return "";
+  const pct = Math.round(100 * (forecast - ask) / ask);
+  return "Lowest scanned ask " + money(ask) + " per unit" +
+    (pct ? " · forecast " + Math.abs(pct) + "% " + (pct > 0 ? "above" : "below") + " that ask" : "");
+}
+function saleForecastPanel(item) {
+  const model = item.sale_average;
   if (!model?.half_life_hours) return "";
   const rows = (model.scores || []).map((score, index) =>
     `<tr><th scope="row">${saleForecastMethods[index]}</th><td>${score.weighted_error_pct.toFixed(1)}%</td><td>${score.over_reserve_pct.toFixed(1)}%</td></tr>`).join("");
@@ -63,7 +77,10 @@ function saleForecastPanel(model) {
     "Historical simulation spread " + model.spread_pct.toFixed(1) + "%";
   return `<section class="route-panel"><h2>Sale price forecast</h2>
     <p>${money(model.unit)} per unit · ${model.horizon_hours}-hour selling horizon · ${model.half_life_hours}-hour half-life</p>
-    <p>${spread}. ${model.pairs} historical comparisons against later asking prices. Latest completed quote hour · ${esc(timestamp(model.last_quote_at))}.</p>
+    <p>${model.hours} completed hours in the past week. In-game scans contribute the lowest buyout per unit. The forecast follows a lower median of the last three quotes immediately and smooths increases.</p>
+    ${lastSaleQuote(model) ? "<p>" + esc(lastSaleQuote(model)) + "</p>" : ""}
+    ${saleAskComparison(item) ? "<p>" + esc(saleAskComparison(item)) + "</p>" : ""}
+    <p>${spread}. ${model.pairs} historical comparisons against later asking prices.</p>
     ${rows ? `<details><summary>Compare forecast accuracy</summary><p>Lower error is better. Overpricing counts twice. The last column counts forecasts that still exceeded the later quote after the 15% sale reserve.</p>
     <div class="item-table-scroll"><table><thead><tr><th>Method</th><th>Weighted error</th><th>Over reserve</th></tr></thead><tbody>${rows}</tbody></table></div></details>` : ""}</section>`;
 }
@@ -135,7 +152,7 @@ function renderItemPage() {
     fact("Unit-weighted mean ask",money(detail?.mean))+fact("Auction listings",observedNumber(detail?.count))+fact("Listed units",observedNumber(book?.available))+'</dl>'+
     '<p class="hint">'+esc(priceObservation(item))+(item.estimate_at ? ' · '+esc(timestamp(item.estimate_at)) : '')+'</p>'+
     (item.vendor_buy != null || item.vendor_sell != null ? '<p>Vendor purchase · '+money(item.vendor_buy)+' &nbsp; Vendor payout · '+money(item.vendor_sell)+'</p>' : '') +
-    marketSimulationButton(item,0)+saleForecastPanel(item.sale_average)+itemRoutesPanel(item)+supplyDemandPanel(item)+listingPanel(item)+weekCalendar(item)+trend+'</div>';
+    marketSimulationButton(item,0)+saleForecastPanel(item)+itemRoutesPanel(item)+supplyDemandPanel(item)+listingPanel(item)+weekCalendar(item)+trend+'</div>';
   bindSupplyDemand(page,item);
   if (inspectingAsk) page.querySelector(".sd-control input")?.focus({preventScroll:true});
 }

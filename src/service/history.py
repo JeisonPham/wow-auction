@@ -12,6 +12,17 @@ HOUR = 3600
 KEEP_HOURS = 28 * 24
 MAX = (1 << 53) - 1
 
+# Full and targeted scans (4 and 5) archive the value of every listed unit.
+# For a sale, compare with the lowest unit buyout in that exact observation.
+# Blizzard, Broker and TSM already supply a unit quote. A legacy single listing
+# also has an unambiguous unit price even if its ladder was never recorded.
+SALE_UNIT = """CASE WHEN p.source IN (4,5) THEN
+    CASE WHEN (p.at,p.source) = (d.at,d.source) THEN
+        CASE WHEN d.lots IS NOT NULL THEN
+            1.0 * json_extract(d.lots,'$[0][1]') / json_extract(d.lots,'$[0][2]')
+        WHEN d.listings=1 OR d.available=1 THEN p.unit END
+    END ELSE p.unit END"""
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS prices (
  item INTEGER, hour INTEGER, at INTEGER, source INTEGER, unit REAL,
@@ -37,6 +48,20 @@ for table, changed in (("prices", "OLD.unit != NEW.unit"),
             ON CONFLICT(hour) DO UPDATE SET revision=revision+1;
         END;
         """
+
+# Existing archives already have the original triggers. Also invalidate a fit if
+# a correction changes the winning source or its price ladder at the same mean.
+for table, columns, changed in [
+    ("prices", "at,source", "(OLD.at,OLD.source) IS NOT (NEW.at,NEW.source)"),
+    ("depth", "lots,listings", "(OLD.lots,OLD.listings) IS NOT (NEW.lots,NEW.listings)"),
+]:
+    SCHEMA += f"""
+        CREATE TRIGGER IF NOT EXISTS sale_quote_{table} AFTER UPDATE OF {columns} ON {table}
+        WHEN {changed} BEGIN
+          INSERT INTO sale_edits VALUES (NEW.hour,1)
+            ON CONFLICT(hour) DO UPDATE SET revision=revision+1;
+        END;
+    """
 
 
 def store(db, samples, first):
@@ -111,10 +136,15 @@ def archive(db, items, first, last):
     samples = {}
     # Identical price ladders are common across hourly checks. Keep each ladder once per item.
     levels_by_item, ladder_indices = {}, {}
-    for item, hour, unit in db.execute(
-            "SELECT item,hour,unit FROM selected JOIN prices ON item=id WHERE hour BETWEEN ? AND ?",
+    for item, hour, unit, sale in db.execute(
+            f"""SELECT p.item,p.hour,p.unit,{SALE_UNIT} FROM selected JOIN prices p ON p.item=id
+                LEFT JOIN depth d ON (d.item,d.hour)=(p.item,p.hour) WHERE p.hour BETWEEN ? AND ?""",
             (first, last)):
-        samples.setdefault(item, {})[hour] = [hour*HOUR, unit, None, None, None]
+        row = [hour*HOUR, unit, None, None, None]
+        # Optional slot 7 overrides the unit quote for auction proceeds and backtests.
+        if sale != unit:
+            row.extend([None, None, sale])
+        samples.setdefault(item, {})[hour] = row
     for item, hour, at, source, units, lots, listings in db.execute(
             "SELECT item,hour,at,source,available,lots,listings FROM selected JOIN depth ON item=id "
             "WHERE hour BETWEEN ? AND ?", (first, last)):
@@ -130,18 +160,18 @@ def archive(db, items, first, last):
                 indices[lots] = len(books)
                 books.append(json.loads(lots))
             index = indices[lots]
-        row[2:] = [units, 0 if units == 0 else listings, index, at, source]
+        row[2:7] = [units, 0 if units == 0 else listings, index, at, source]
     for hours in samples.values():
         for hour, row in hours.items():
             if hour in coverage and row[2] is None:
-                row[5:] = coverage[hour]
+                row[5:7] = coverage[hour]
                 row[2] = 0
             if row[2] == 0:
                 row[1:5] = [None, 0, 0, None]
     return {"coverage": sorted(h*HOUR for h in coverage), "level_books": levels_by_item,
             "coverage_depth": [[h*HOUR, *observation] for h, observation in sorted(coverage.items())],
             "items": {item: [row for hour, row in sorted(hours.items())
-                             if row[2] != 0 or tuple(row[5:]) != coverage.get(hour)] for item, hours in samples.items()}}
+                             if row[2] != 0 or tuple(row[5:7]) != coverage.get(hour)] for item, hours in samples.items()}}
 
 
 def migrate(db):
@@ -156,8 +186,8 @@ def migrate(db):
 
 def sale_history(db, hour):
     """Stream one item's eligible quotes per line, using the source's observation hour."""
-    rows = db.execute("""
-        SELECT p.item, p.hour, p.unit FROM prices p
+    rows = db.execute(f"""
+        SELECT p.item, p.hour, {SALE_UNIT}, p.source FROM prices p
         LEFT JOIN depth d ON d.item=p.item AND d.hour=p.hour
         LEFT JOIN depth coverage ON coverage.item=0 AND coverage.hour=p.hour
         WHERE p.hour >= ? AND p.hour < ? AND p.unit > 0
@@ -166,7 +196,13 @@ def sale_history(db, hour):
         ORDER BY p.item,p.hour
     """, (hour - KEEP_HOURS, hour))
     for item, group in groupby(rows, key=lambda row: row[0]):
-        yield item, [(h, unit) for _, h, unit in group]
+        quotes = []
+        for _, h, unit, source in group:
+            if unit is not None:
+                quotes.append((h, unit))
+                last_source = source
+        if quotes:
+            yield item, quotes, last_source
 
 
 def main():

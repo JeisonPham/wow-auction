@@ -19,6 +19,8 @@ pub struct SaleForecast {
     pub half_life_hours: u64,
     pub horizon_hours: u64,
     pub last_quote_at: u64,
+    pub last_quote_unit: f64,
+    pub last_quote_source: Option<&'static str>,
     pub pairs: usize,
     pub spread_pct: Option<f64>,
     pub scores: Option<[Score; 5]>,
@@ -54,7 +56,9 @@ pub(crate) fn replay(
         if let Some(last) = prior {
             for (level, half_life) in levels.iter_mut().zip(HALF_LIVES) {
                 let retention = 0.5_f64.powf((h - last) as f64 / half_life as f64);
-                *level = median + (*level - median) * retention;
+                // Two lower quotes in the last three completed hours confirm
+                // cheaper competition. Smooth recoveries and upward moves.
+                *level = (median + (*level - median) * retention).min(median);
             }
         } else {
             levels.fill(median);
@@ -126,6 +130,8 @@ pub fn fit(samples: &[(u64, f64)], hour: u64, horizon: u64) -> Option<SaleForeca
         half_life_hours: HALF_LIVES[best],
         horizon_hours: horizon,
         last_quote_at: samples.last()?.0 * 3600,
+        last_quote_unit: samples.last()?.1,
+        last_quote_source: None,
         pairs,
         spread_pct: spread,
         scores: (pairs > 0).then_some(scores),
@@ -174,5 +180,20 @@ mod tests {
             (score.weighted_error_pct, score.over_reserve_pct),
             (200., 100.)
         );
+    }
+
+    #[test]
+    fn shard_valuations_follow_confirmed_lower_asks() {
+        // Unit prices in copper. Never special-case an item ID in the model.
+        for (old, lower) in [(6900., 3800.), (7200., 6724.)] {
+            let mut quotes: Vec<_> = (0..36).map(|h| (h, old)).collect();
+            quotes.push((36, lower));
+            assert_eq!(fit(&quotes, 37, 6).unwrap().unit, old);
+            quotes.push((37, lower));
+            let model = fit(&quotes, 38, 6).unwrap();
+            assert_eq!((model.unit, model.last_quote_unit), (lower, lower));
+            quotes.push((38, old * 10.));
+            assert_eq!(fit(&quotes, 39, 6).unwrap().unit, lower);
+        }
     }
 }

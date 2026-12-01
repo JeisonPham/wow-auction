@@ -703,7 +703,7 @@ function marketSimulationButton(item, idx) {
   return item.estimate > 0
     ? '<button class="sim-launch" aria-haspopup="dialog" data-sim-item="' +
         idx +
-        '">Simulate unit price</button>'
+        '">Simulate latest unit quote</button>'
     : '<p class="hint">No auction price has been recorded for this item.</p>';
 }
 function craftSimulationButton(route) {
@@ -762,7 +762,7 @@ function openSimulation(name, model, shortages, at, preserveDraft = false) {
     ? "Enter the number of finished pieces you want. Each trial rolls the output of each cast until it reaches your target. Every whole number in the yield range is equally likely." +
       (model.chained ? " Intermediate steps use the route’s planned inputs and expected yields." : "")
     : model.unitOnly
-    ? "Monte Carlo simulation using the quote from " + timestamp(at) + "."
+    ? "Trials vary the latest unit quote from " + timestamp(at) + ". Expected auction proceeds use the item’s separate sale forecast."
     : "Monte Carlo simulation for " +
       model.batch.toLocaleString() +
       (model.batch === 1 ? " craft" : " crafts") +

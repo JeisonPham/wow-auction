@@ -206,11 +206,12 @@ impl SaleCache {
         if self.signature != signature {
             let mut forecasts = BTreeMap::new();
             for row in lines.filter(|line| !line.is_empty()) {
-                let (id, series): (u32, Vec<(u64, f64)>) =
+                let (id, series, source): (u32, Vec<(u64, f64)>, u8) =
                     serde_json::from_slice(row).map_err(|e| e.to_string())?;
-                if let Some(model) =
+                if let Some(mut model) =
                     auction_calculations::sale_forecast::fit(&series, hour, c.sale_horizon)
                 {
+                    model.last_quote_source = Source::from_code(source).map(|s| s.label());
                     forecasts.insert(id, model);
                 }
             }

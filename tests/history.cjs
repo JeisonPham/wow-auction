@@ -30,6 +30,13 @@ assert.equal(optimal.buy.value, 10);
 assert.equal(optimal.sell.winners[0].hour, 18);
 assert.equal(optimal.sell.value, 48);
 assert.equal(optimal.sell.winners[0].days, 4);
+// The public item history keeps the market average for buying and a separate competitive sale quote.
+const shardHours = [[0,6900,3,2,0,3800],[3600,6900,3,2,null,null],[7200,6900,1,1,null]];
+const shardQuotes = require("./wasm.cjs").engine.call("archiveSeries",shardHours,[],1,null,[]);
+const shardProfile = profile({kind:"disenchant",inputs:[{id:2,quantity:1}],outputs:[{id:2,quantity:1}]},
+  {items:{2:shardQuotes}});
+assert.deepEqual(Array.from(shardProfile.sell.sampled, bin => [bin.hour,bin.value]), [[0,3068],[2,5571]]);
+assert.deepEqual(Array.from(shardProfile.buy.sampled, bin => bin.value), [6900,6900,6900]);
 const de = profile({
   ...route,
   kind: "craft_disenchant",

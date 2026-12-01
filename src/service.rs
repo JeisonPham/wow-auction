@@ -700,6 +700,66 @@ mod tests {
         scan::encode(&b).unwrap()
     }
     #[test]
+    fn shard_quotes_reach_the_report_disenchant_routes_and_addon_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = config_at(dir.path());
+        let t = now();
+        let hour = t / 3600;
+        let captures: Vec<_> = (1..=5)
+            .rev()
+            .map(|offset| {
+                let at = (hour - offset) * 3600;
+                let price = |old: u64, lower: u64| {
+                    let ask = if offset <= 2 { lower } else { old };
+                    json!({"observed_at":at,"units":3,"auctions":2,"total_buyout":old*3,
+                    "lots":[[2,ask*2,1],[1,old*3-ask*2,1]]})
+                };
+                json!({"captured_at":at, "listed_units":{"11084":3,"11177":3},
+                "prices":{"11084":price(6900,3800),"11177":price(7200,6724)}})
+            })
+            .collect();
+        let bundle: Bundle = serde_json::from_value(json!({"region":c.region,"market":c.market,
+            "version":1,"revision":1,"snapshot":{},"targeted":captures}))
+        .unwrap();
+        let state = Mutex::new(restore(&c).unwrap());
+        accept_upload(&c, &state, &scan::encode(&bundle).unwrap(), t).unwrap();
+        let mut state = state.lock().unwrap();
+        state.refresh(&c, t).unwrap();
+        let report: Value = serde_json::from_slice(&state.views["/api/report"]).unwrap();
+        let queue: Value = serde_json::from_slice(&state.views["/api/scan-queue"]).unwrap();
+        let items = report["items"].as_array().unwrap();
+        for (id, ask) in [(11084, 3800.), (11177, 6724.)] {
+            let shard = items.iter().find(|i| i["id"] == id).unwrap();
+            assert_eq!(shard["sale_average"]["unit"], ask);
+            assert_eq!(
+                shard["sale_average"]["last_quote_source"],
+                "In-game item check"
+            );
+            assert_eq!(queue["sale_prices"][id.to_string()], ask);
+            assert!(items
+                .iter()
+                .flat_map(|i| i["routes"].as_array().unwrap())
+                .flat_map(|r| r["outputs"].as_array().into_iter().flatten())
+                .any(|drop| drop["id"] == id && drop["unit_cost"] == ask));
+        }
+        // A custom batch in the browser reads the same sale observations as the published chart.
+        let mut chart = json!({"prepared_at":t,"items":[{"id":11084,"routes":[
+            {"kind":"disenchant","quantity":1,"inputs":[],"outputs":[{"id":11084,"quantity":1}]}]}]});
+        let archive = history::archive(&c, &[11084]).unwrap();
+        auction_calculations::prepared::dashboard(&mut chart, archive);
+        let shard = &chart["items"][0];
+        let last = shard["hours"].as_array().unwrap().last().unwrap();
+        assert_eq!(
+            (last[1].as_f64(), last[5].as_f64()),
+            (Some(6900.), Some(3800.))
+        );
+        assert!(shard["routes"][0]["hourly_profile"]["sell"]["sampled"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hour| hour["value"] == 3068.));
+    }
+    #[test]
     fn persistence_conflict_and_failure() {
         let dir = tempfile::tempdir().unwrap();
         let c = config_at(dir.path());

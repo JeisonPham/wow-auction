@@ -280,6 +280,7 @@ async function runSimulation() {
   assert.match(d.querySelector("#body").textContent, /Booty Bay Broker lowest buyout 7c/);
   assert.equal(workerJobs,0);
   d.querySelector("[data-sim-item]").click();
+  assert.match(d.querySelector("#sim-context").textContent, /latest unit quote/);
   assert.match(d.querySelector("#sim-result").textContent, /Mean unit price/);
   assert.equal(d.querySelector("#sim-gold").disabled, true);
   assert.equal(d.querySelector("#sim-yield-min").disabled, true);
@@ -820,9 +821,11 @@ async function runSimulation() {
     assert.equal(d.querySelector("h1").textContent, "Route unavailable");
     assert.equal(d.querySelector(".route-metrics"), null);
   }
-  // The optimizer uses last-known stack depth even when the live shopping view has expired.
+  // An expired reagent book cannot support a recommended order. A fresh scan can.
   buckle.sale_average = {unit:80,hours:25,half_life_hours:3,horizon_hours:6,last_quote_at:at-3600,
+    last_quote_unit:79,last_quote_source:"In-game item check",
     pairs:15,spread_pct:7.5,scores:Array(5).fill({weighted_error_pct:8,over_reserve_pct:2})};
+  buckle.listing_detail = {lowest:100,tiers:[[1,100,1,100],[1,200,1,200]],count:2,mean:150};
   buckle.routes.push({...route, kind:"craft_auction", recipe_id:"sale-test", net_unit_value:1});
   orderBook = {
     1001:{source:"In-game full scan", observed_at:at-86400, stale:true, available:3, lots:[[1,10,3]]},
@@ -832,13 +835,22 @@ async function runSimulation() {
   await wait();
   visit("/route?item=2000&exit=craft_auction&path=direct&recipe=sale-test");
   d.querySelector("[data-optimize]").click();
+  d.querySelector("#sim-form button").click();
+  await wait();
+  assert.match(d.querySelector("#sim-status").textContent,/Fresh stack prices needed for Ore/);
+  assert.match(d.querySelector("#sim-inputs").textContent,/In-game full scan · Stale/);
+  dialog.close();
+  orderBook[1001] = {...orderBook[1001],observed_at:at,stale:false};
+  d.querySelector("#refresh").click();
+  await wait();
+  d.querySelector("[data-optimize]").click();
   for (const [id,value] of Object.entries({"sim-limit":2, "sim-volatility":0, "sim-stock-spread":0,
     "sim-yield-min":1, "sim-yield-max":1, "sim-budget":""})) d.getElementById(id).value = value;
   const evaluated = await runSimulation();
   assert.match(evaluated, /Crafts1Finished pieces per filled order1/);
   assert.match(evaluated, /Expected net profit across all trials34cMean gold\/hour0.0034 g\/hGold\/hour standard deviation0 g\/h/);
-  assert.match(d.querySelector("#sim-inputs").textContent,/In-game full scan · Stale/);
   assert.match(d.querySelector("#sim-sales").textContent,/80c sale forecast \(25 sampled hours\)/);
+  assert.match(d.querySelector("#sim-sales").textContent,/79c per unit · In-game item check/);
   dialog.close();
   for (let i=0;i<600 && !estimate().includes("Optimal order1 craftExpected order profit34c");i++) await wait();
   assert.match(estimate(), /Optimal order1 craftExpected order profit34c\s+Mean gold\/hour0.0034 g\/h/);
@@ -846,6 +858,7 @@ async function runSimulation() {
   visit("/item?item=2000");
   assert.match(d.querySelector(".item-report").textContent,/6-hour selling horizon · 3-hour half-life/);
   assert.match(d.querySelector(".item-report").textContent,/Historical simulation spread 7.5%/);
+  assert.match(d.querySelector(".item-report").textContent,/forecast 20% below that ask/);
   visit(routeAddress);
   // Internal item links and Back use the same published version without network reads.
   const beforeItem = reportHits;

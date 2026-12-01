@@ -32,9 +32,13 @@ impl Replays {
         }
         for (item, _) in &outputs {
             self.0.entry(*item).or_insert_with(|| {
-                let series: Vec<_> = history::samples(&archive[item.to_string()])
-                    .into_iter()
-                    .map(|(time, p)| (time / 3600, p))
+                let series: Vec<_> = rows(&archive[item.to_string()])
+                    .iter()
+                    .filter_map(|row| {
+                        row[1].as_f64()?; // Excludes sold-out hours.
+                        let sale = row.get(5).unwrap_or(&row[1]).as_f64()?;
+                        Some((row[0].as_u64()? / 3600, sale))
+                    })
                     .filter(|(h, p)| *h < closed && *p > 0.)
                     .collect();
                 let mut comparisons = Vec::new();
@@ -97,6 +101,18 @@ impl RouteCheck<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn replays_competitive_quotes_and_excludes_unknown_or_empty_scans() {
+        let raw = json!({"2":[[0,3335,null,null,null,2.5],
+            [3600,3335,null,null,null,2.5],[7200,3335,null,null,null,2.5],
+            [10800,3335,null,null,null,null],[14400,null,0,0,null,80],
+            [18000,3]]});
+        let mut replays = Replays::default();
+        let route = json!({"kind":"craft_auction","quantity":1});
+        let mut check = replays.route(2, &route, &raw, 6, 3).unwrap();
+        check.observe(2, 10.);
+        assert_eq!((check.hours, check.profitable), (1, [0; 5]));
+    }
     #[test]
     fn counts_profitable_calls_that_turn_into_losses_after_deductions() {
         let raw = json!({"2":[[0,100],[3600,100],[7200,100],[14400,40]],

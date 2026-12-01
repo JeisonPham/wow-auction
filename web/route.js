@@ -115,7 +115,7 @@ function materialCard(material, route, history, daily) {
     <dl class="material-facts">
       ${purchase ? `<div><dt>Batch purchase</dt><dd>${esc(need.toLocaleString())} × ${money(purchase.unit_cost)} <small>${esc(lineBasis(purchase, route))}</small></dd></div>` : ""}
       <div><dt>Latest auction price</dt><dd>${money(i?.estimate)} <small>${esc(priceObservation(i))}</small></dd></div>
-      ${roles.has("Auction sale") || roles.has("Disenchant sale") ? `<div><dt>Forecast auction price</dt><dd>${i?.sale_average ? money(i.sale_average.unit) + " · " + i.sale_average.hours + " sampled hours" : "Needs three sampled hours"}</dd></div>` : ""}
+      ${roles.has("Auction sale") || roles.has("Disenchant sale") ? `<div><dt>Forecast auction price</dt><dd>${i?.sale_average ? money(i.sale_average.unit) + " · " + i.sale_average.hours + " sampled hours" : "Needs three sampled hours"} <small>${esc(lastSaleQuote(i?.sale_average))}</small></dd></div>` : ""}
       ${stock?.available != null ? `<div><dt>Listed units</dt><dd>${stock.available.toLocaleString()} <small>${esc(age(stock.observed_at))}</small></dd></div>` : ""}
       ${i?.vendor_buy != null ? `<div><dt>Vendor purchase</dt><dd>${money(i.vendor_buy)} each</dd></div>` : ""}
       ${i?.vendor_sell != null ? `<div><dt>Vendor payout</dt><dd>${money(i.vendor_sell)} each</dd></div>` : ""}
@@ -160,10 +160,10 @@ function fullRoute(item, r) {
   const metric = (label, value, cls = "") =>
     `<div><dt>${label}</dt><dd class="${cls}">${value}</dd></div>`;
   const production = r.stages?.length ? pathSteps(r, c.batch) : [steps(r)];
-  const expected = (r.outputs || []).map(
-    (l) =>
-      `<li>${esc(l.name)} × ${(AuctionMath.scalar.batch_units(l.quantity, c.batch)).toLocaleString(undefined, { maximumFractionDigits: 4 })} expected · ${money(l.unit_cost)} each</li>`,
-  );
+  const expected = (r.outputs || []).map(l => {
+    const comparison = saleAskComparison(listingBook.get(l.id));
+    return `<li>${itemLink(l.id,l.name)} × ${(AuctionMath.scalar.batch_units(l.quantity, c.batch)).toLocaleString(undefined, { maximumFractionDigits: 4 })} expected · ${money(l.unit_cost)} forecast per unit${comparison ? "<br><small>" + esc(comparison) + "</small>" : ""}</li>`;
+  });
   return {
     history,
     html: `<div class="route route-report" data-idx="0" data-route="0">

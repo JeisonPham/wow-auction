@@ -44,7 +44,8 @@ function orderInputTable(lines) {
           "<br><small>" +
           esc(timestamp(snapshot.observed_at)) +
           "</small>";
-        if (snapshot.lots.length) {
+        if (line.expired) market += "<br>Excluded from the recommended order";
+        else if (snapshot.lots.length) {
           const low = AuctionMath.call("lowest", snapshot.lots);
           market += "<br>From " + money(low) + " per unit";
         } else if (snapshot.available) market += "<br>Stack prices unavailable";
@@ -67,10 +68,10 @@ function orderInputTable(lines) {
 function resolveOrderListings(model, show, book = listingBook) {
   const lines = model.lines;
   const sales = model.optimize && model.yield.marketSale ? model.yield.saleItems : [];
-  const inputs = lines.map(line => ({
-    ...line,
-    snapshot: line.bound ? null : book.get(line.id)?.listing_snapshot ?? null,
-  }));
+  const inputs = lines.map(line => {
+    const snapshot = line.bound ? null : book.get(line.id)?.listing_snapshot ?? null;
+    return {...line, snapshot, expired: model.optimize && snapshot?.stale === true};
+  });
   if (show) $("sim-inputs").innerHTML = orderInputTable(inputs);
   if (model.optimize && model.yield.marketSale) {
     model.yield.refreshSale = true;
@@ -81,14 +82,14 @@ function resolveOrderListings(model, show, book = listingBook) {
     if (show) $("sim-sales").textContent = "Auction sale estimates · " + sales.map(line => {
       const average = book.get(line.id)?.sale_average;
       return line.name + " · " + (average ? money(average.unit) + " sale forecast (" +
-        average.hours + " sampled hours)" : "Waiting for three completed hourly observations");
+        average.hours + " sampled hours)" + (lastSaleQuote(average) ? " · " + lastSaleQuote(average) : "") : "Waiting for three completed hourly observations");
     }).join(" | ");
   }
   const unknown = inputs.filter(
     (line) =>
       line.vendor == null &&
       (line.bound ||
-        !line.snapshot ||
+        !line.snapshot || line.expired ||
         (line.snapshot.available > 0 && !line.snapshot.lots.length)),
   );
   if (unknown.length) {
@@ -99,7 +100,7 @@ function resolveOrderListings(model, show, book = listingBook) {
     throw Error(
       [
         missing.length
-          ? "Recorded stack prices needed for " +
+          ? (model.optimize ? "Fresh" : "Recorded") + " stack prices needed for " +
             missing.join(", ") +
             ". Upload an auction scan or refresh Blizzard listings."
           : "",
@@ -113,9 +114,9 @@ function resolveOrderListings(model, show, book = listingBook) {
         .join(" "),
     );
   }
-  return inputs.map(({ snapshot, ...line }) => ({
+  return inputs.map(({ snapshot, expired, ...line }) => ({
     ...line,
-    lots: snapshot?.lots || [],
+    lots: expired ? [] : snapshot?.lots || [],
   }));
 }
 

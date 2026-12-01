@@ -281,7 +281,7 @@ class HostTests(unittest.TestCase):
             self.req("/api/report", headers={"If-None-Match": headers["ETag"]})[0], 304
         )
         self.assertEqual(self.req("/api/report", method="HEAD")[:2], (200, b""))
-        cached = Path(self.temp.name) / "prepared-dashboard-v2-Forever-US-Normal-Alliance-6h.json.gz"
+        cached = Path(self.temp.name) / "prepared-dashboard-v3-Forever-US-Normal-Alliance-6h.json.gz"
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             if cached.exists() and json.loads(gzip.decompress(cached.read_bytes()))["upload_revision"] == bundle["revision"]:
@@ -374,14 +374,14 @@ class HostTests(unittest.TestCase):
         # Six sparse completed quotes, without a pair exactly six hours apart.
         def expected(through):
             observations = [(day//3600 + 24*d + h, p) for d in range(3)
-                            for h,p in [(8,5.6),(18,19.6)]]
+                            for h,p in [(8,2),(18,7)]]
             if through > now//3600:
-                observations.append((now//3600,5.6))
-            estimate = 5.6
+                observations.append((now//3600,2))
+            estimate = 2
             for i in range(3,len(observations)):
                 center = median(p for _,p in observations[i-2:i+1])
                 retention = .5 ** ((observations[i][0]-observations[i-1][0])/6)
-                estimate = retention * estimate + (1-retention) * center
+                estimate = min(center, retention * estimate + (1-retention) * center)
             return estimate, len(observations)
         forecast = item["sale_average"]
         unit,count = expected(report["generated_at"]//3600)

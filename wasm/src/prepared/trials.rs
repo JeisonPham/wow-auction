@@ -92,7 +92,7 @@ impl Build<'_> {
     }
 }
 
-fn order_lines(route: &V, items: &HashMap<u64, V>) -> Result<Vec<V>> {
+fn order_lines(route: &V, items: &HashMap<u64, V>, fresh_only: bool) -> Result<Vec<V>> {
     let mut lines = Vec::new();
     let mut missing = Vec::new();
     let mut bound = Vec::new();
@@ -106,7 +106,7 @@ fn order_lines(route: &V, items: &HashMap<u64, V>) -> Result<Vec<V>> {
                 None
             }
         });
-        let book = if is_bound {
+        let book = if is_bound || (fresh_only && entry["listing_snapshot"]["stale"] == true) {
             &V::Null
         } else {
             &entry["listing_snapshot"]
@@ -126,7 +126,8 @@ fn order_lines(route: &V, items: &HashMap<u64, V>) -> Result<Vec<V>> {
     }
     let mut issues = Vec::new();
     if !missing.is_empty() {
-        issues.push(format!("Recorded stack prices needed for {}. Upload an auction scan or refresh Blizzard listings.",missing.join(", ")));
+        let basis = if fresh_only { "Fresh" } else { "Recorded" };
+        issues.push(format!("{basis} stack prices needed for {}. Upload an auction scan or refresh Blizzard listings.",missing.join(", ")));
     }
     if !bound.is_empty() {
         issues.push(format!(
@@ -187,17 +188,31 @@ impl TrialCache {
                 } else {
                     build.unavailable("A price is needed for every reagent in this batch.")
                 };
-                let (order, optimal) = match order_lines(r, &books) {
+                let (order, optimal) = match order_lines(r, &books, false) {
                     Ok(lines) => {
                         let order = build.add(Operation::Simulate,json!({"order":true,"target":uint(&y["base"]).min(10000),
                             "stockSpread":STOCK_DEVIATION,"yield":{"base":y["base"],"min":y["min"],"max":y["max"]},"lines":lines}),id);
                         y["refreshSale"] = y["marketSale"].clone();
-                        let optimal = build.add(
-                            Operation::Optimize,
-                            json!({"limit":CRAFT_LIMIT,"stockSpread":STOCK_DEVIATION,
+                        // The target-cost dialog can inspect an old book. Recommended
+                        // orders can only spend on current stock or fixed-price vendors.
+                        let fresh = if lines.iter().any(|l| {
+                            books
+                                .get(&uint(&l["id"]))
+                                .is_some_and(|i| i["listing_snapshot"]["stale"] == true)
+                        }) {
+                            order_lines(r, &books, true)
+                        } else {
+                            Ok(lines)
+                        };
+                        let optimal = match fresh {
+                            Ok(lines) => build.add(
+                                Operation::Optimize,
+                                json!({"limit":CRAFT_LIMIT,"stockSpread":STOCK_DEVIATION,
                             "yield":y,"lines":lines}),
-                            id,
-                        );
+                                id,
+                            ),
+                            Err(reason) => build.unavailable(reason),
+                        };
                         (order, optimal)
                     }
                     Err(error) => {
@@ -246,6 +261,17 @@ mod tests {
         let mut repeated = input.clone();
         cache.update(&mut repeated);
         assert_eq!(first, repeated);
+        let mut stale = input.clone();
+        stale["items"][0]["listing_snapshot"]["stale"] = true.into();
+        cache.update(&mut stale);
+        assert!(stored(&stale, 1, "optimal")["error"]
+            .as_str()
+            .unwrap()
+            .contains("Fresh stack prices needed for Ore"));
+        assert_eq!(stored(&stale, 1, "order")["current"], 10.);
+        stale["items"][0]["vendor_buy"] = 22.into();
+        cache.update(&mut stale);
+        assert_eq!(stored(&stale, 0, "optimal")["recordedSpend"], 2200.);
         let mut recalibrated = input.clone();
         recalibrated["items"][1]["sale_average"]["spread_pct"] = json!(65.);
         cache.update(&mut recalibrated);

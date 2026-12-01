@@ -291,7 +291,7 @@ function timingPanel(item, route, c, url) {
       "</p>" +
       margin +
       hourlyTable(columns) +
-      '<p class="hint">Last 28 days, UTC. Each compared hour needs 3 sampled days. Auction proceeds use observed prices, expected yields, auction cut and sale reserve. ' +
+      '<p class="hint">Last 28 days, UTC. Each compared hour needs 3 sampled days. Sale proceeds use the lowest unit buyout from detailed scans or the recorded feed quote, expected yields, auction cut and sale reserve. ' +
       (route.percentileMode
         ? "Reagent budgets use the selected quantity percentile."
         : "Reagent budgets use historical unit prices.") +

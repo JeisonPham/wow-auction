@@ -18,6 +18,18 @@ pub(crate) enum Source {
     Targeted = 5,
 }
 impl Source {
+    pub(crate) fn from_code(code: u8) -> Option<Self> {
+        [
+            Self::Broker,
+            Self::Public,
+            Self::Desktop,
+            Self::Blizzard,
+            Self::Full,
+            Self::Targeted,
+        ]
+        .into_iter()
+        .find(|&source| source as u8 == code)
+    }
     pub fn label(self) -> &'static str {
         match self {
             Self::Targeted => "In-game item check",
