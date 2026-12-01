@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>WoW Auction Monitor</title>
     <link rel="stylesheet" href="/app.css" />
+    <!-- homepage data -->
     <script src="/calculations.js" defer></script>
     <script src="/shopping.js" defer></script>
     <script src="/history.js" defer></script>
@@ -16,63 +17,54 @@
     <script src="/app.js" defer></script>
   </head>
   <body>
-    <header>
+    <header class="masthead">
       <div class="rail">
-        <div class="brand">
-          <span class="seal" aria-hidden="true">⚖</span> WoW Auction Monitor
-        </div>
+        <a class="brand" data-view-link href="/#market" aria-label="WoW Auction Monitor home">
+          <span class="seal" aria-hidden="true"><i></i></span>
+          <span><small>World of Warcraft</small>Auction Monitor</span>
+        </a>
+        <nav aria-label="Dashboard views">
+          <a href="/#market" aria-current="page">Market prices</a>
+          <a href="/#opportunities">Opportunities</a>
+          <a href="/#professions">Professions</a>
+        </nav>
         <div class="connection">
-          <label class="market-switch">Auction house <select id="marketSwitch"><!-- market options --></select></label>
-          <span id="connection" role="status">Connecting</span
-          ><button id="refresh">↻ &nbsp; Refresh</button>
+          <label class="market-switch"><span class="sr-only">Auction house</span>
+            <select id="marketSwitch"><!-- market options --></select>
+          </label>
+          <span id="connection" role="status">Connecting</span>
+          <button id="refresh" type="button" aria-label="Refresh market data" title="Refresh market data">↻</button>
         </div>
       </div>
     </header>
     <main>
-      <div class="intro">
-        <div>
+      <div class="intro" style='--hall-image:url("/auction-hall.webp");--hall-small:url("/auction-hall-small.webp")'>
+        <div class="intro-inner">
           <a id="routeBack" hidden></a>
-          <p id="scope">Auction house</p>
+          <p class="scope-line"><span id="scope">World of Warcraft</span></p>
           <h1>Market prices</h1>
+          <div class="hero-content">
+            <p>Check realm prices and find out which crafts are worth your gold.</p>
+            <div class="hero-actions">
+              <a class="gold-action" data-view-link href="/#opportunities">Explore opportunities <span aria-hidden="true">↗</span></a>
+              <a href="#workspace" id="browse-prices">Browse prices <span aria-hidden="true">↓</span></a>
+            </div>
+          </div>
         </div>
-        <span id="updated"></span>
       </div>
       <p id="trial-progress" class="hint" hidden></p>
-      <div class="stats">
-        <div>
-          <small>TSM estimates</small><strong id="count">—</strong
-          ><span id="source"></span><span id="client-upload"></span
-          ><a id="tsm-desktop" target="_blank" rel="noreferrer" hidden
-            >Open TSM Desktop</a
-          >
-        </div>
-        <div>
-          <small>TSM estimate age</small><strong id="age">—</strong
-          ><span id="observed"></span>
-        </div>
-        <div>
-          <small>Items checked in game</small><strong id="coverage">—</strong
-          ><span>Includes checked-empty items</span>
-        </div>
-        <div id="blizzard-stats" hidden>
-          <small>Blizzard Auction House</small><strong id="blizzard-count">—</strong>
-          <span id="blizzard-observed"></span>
-        </div>
-        <div id="broker-stats" hidden>
-          <small>Booty Bay Broker prices</small><strong id="broker-count">—</strong>
-          <span id="broker-observed"></span>
-        </div>
-      </div>
-      <nav aria-label="Dashboard views">
-        <a href="/#market">Market prices</a
-        ><a href="/#opportunities">Opportunities</a
-        ><a href="/#professions">Professions</a>
-      </nav>
       <div id="notice" role="status" hidden></div>
+      <dl class="market-totals" aria-label="Market overview">
+        <div class="total-items"><dt><i aria-hidden="true"></i>Items tracked</dt><dd id="catalog-size">—</dd></div>
+        <div class="total-recipes"><dt><i aria-hidden="true"></i>Crafting recipes</dt><dd id="recipe-count">—</dd></div>
+        <div class="total-checks"><dt><i aria-hidden="true"></i>Items checked in game</dt><dd id="coverage">—</dd></div>
+      </dl>
+      <div class="market-layout">
       <section id="workspace">
+        <div class="directory-heading"><h2>Market prices</h2></div>
         <div class="controls">
           <label class="search"
-            >Find item<input
+            ><span class="search-label">Find item</span><input
               id="search"
               type="search"
               placeholder="Search by name or item ID" /></label
@@ -112,6 +104,12 @@
               <option value="loss">Loss</option>
               <option value="unknown">Unknown</option>
             </select></label
+          ><label id="orderRiskLabel" hidden
+            >Order risk<select id="orderRisk">
+              <option value="">All orders</option>
+              <option value="positive_p5">Positive 5th-percentile profit</option>
+              <option value="wins90">At least 90% profitable trials</option>
+            </select></label
           ><label id="accessLabel"
             >Access<select id="access">
               <option value="">Any access</option>
@@ -143,11 +141,11 @@
               value="1"
               required
           /></label>
-          <label>Sort by<select id="sort"></select></label>
+          <label class="sort-label">Sort by<select id="sort"><option value="name">Item name</option></select></label>
         </div>
         <aside id="training" hidden></aside>
-        <p id="overview-budget" class="hint" hidden>Optimal orders assume unlimited gold and use recorded reagent stock. Open an item to set your available gold.</p>
-        <div class="scroll">
+        <p id="overview-budget" class="hint" hidden>Optimal orders use recorded reagent stock and assume unlimited gold. About 95% of simulated orders earn at least the 5th-percentile profit shown. Skipped orders earn zero. Auction exits assume a buyer. Open an item to set your available gold.</p>
+        <div class="scroll" role="region" aria-label="Search results" tabindex="0">
           <table>
             <thead id="head"></thead>
             <tbody id="body"></tbody>
@@ -162,6 +160,29 @@
           </div>
         </footer>
       </section>
+      <aside class="feed-rail" aria-label="Market data sources">
+        <details class="feed-panel" id="market-feeds">
+          <summary>Data sources</summary>
+          <div class="feed-list">
+            <div class="feed-entry"><i class="feed-mark tsm-mark" aria-hidden="true">TS</i><div>
+              <h3>TradeSkillMaster</h3><p><strong id="count">—</strong> estimates <span class="feed-age" id="age" title="Age of the latest TSM estimate">—</span></p>
+              <small id="source"></small><small id="observed"></small>
+              <a id="tsm-desktop" target="_blank" rel="noreferrer" hidden>Open TSM Desktop ↗</a>
+            </div></div>
+            <div class="feed-entry"><i class="feed-mark scan-mark" aria-hidden="true">IG</i><div>
+              <h3>In-game scans</h3><small id="client-upload">Awaiting first client upload</small>
+            </div></div>
+            <div class="feed-entry" id="blizzard-stats" hidden><i class="feed-mark blizzard-mark" aria-hidden="true">AH</i><div>
+              <h3>Blizzard Auction House</h3><p id="blizzard-count"></p><small id="blizzard-observed"></small>
+            </div></div>
+            <div class="feed-entry" id="broker-stats" hidden><i class="feed-mark broker-mark" aria-hidden="true">BB</i><div>
+              <h3>Booty Bay Broker</h3><p id="broker-count"></p><small id="broker-observed"></small>
+            </div></div>
+          </div>
+        </details>
+        <div class="feed-sync"><span id="updated"></span></div>
+      </aside>
+      </div>
       <article id="routePage" hidden></article>
     </main>
     <dialog id="simulation" aria-labelledby="sim-title">

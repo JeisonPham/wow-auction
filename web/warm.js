@@ -97,7 +97,7 @@ function trialKey(model, trials, volatility) {
       y,c.mail && [c.post,c.back,c.returns],inputs]);
   }
   return JSON.stringify([model.unitOnly ? "unit" : "batch",seed,model.batch,model.postage,model.proceeds,
-    model.bankroll,y,model.lines.map(l => [l.id,l.quantity,l.source,l.unit_cost,l.cost,l.listed_units])]);
+    model.bankroll,y,model.lines.map(l => [l.id,l.quantity,l.source,l.unit_cost,l.cost,l.listed_units,l.vendor_batch_cost,l.auction_units])]);
 }
 function unitModel(item) {
   return {itemId:item.id,unitOnly:true,batch:1,postage:0,proceeds:null,
@@ -145,6 +145,10 @@ function needsSharedTrials(snapshot) {
   }));
 }
 function* prioritizedItems(snapshot, book) {
+  if (snapshot.delivery === "item") {
+    if (book.has(snapshot.focus_item)) yield book.get(snapshot.focus_item);
+    return;
+  }
   const first = new Set();
   if (routePage?.item) first.add(routePage.item);
   if (simulationModel?.itemId) first.add(simulationModel.itemId);
@@ -313,6 +317,7 @@ function runTrials(snapshot, book, engine, cache, orders, forecasts, visible, pr
   return {stop,done};
 }
 function warmTrials() {
+  if (isTableSlice(report)) return;
   const settings = trialSettingsKey();
   if (stagedWarmup && settings !== stagedWarmup.settings) stagedWarmup.stop();
   if (!report || settings === warmingSettings) return;
@@ -330,20 +335,21 @@ function warmTrials() {
     });
   }
 }
-async function prepareSnapshot(next) {
+async function prepareSnapshot(next, current = () => true) {
   // Older servers without published simulations continue to use the live background worker.
   for (;;) {
     const settings = trialSettingsKey(), cache = new Map(), orders = new Map(), forecasts = new WeakMap();
     // Paint the first server snapshot immediately, even when this tab has saved overrides.
-    if (!report || !next.simulation_defaults || typeof Worker === "undefined" || !needsCustomTrials(next))
-      return {cache,orders,forecasts,settings:report && next.simulation_defaults ? settings : undefined};
+    if (!report || isTableSlice(next) || report.delivery !== next.delivery || report.focus_item !== next.focus_item || !next.simulation_defaults || typeof Worker === "undefined" || !needsCustomTrials(next))
+      return {cache,orders,forecasts,settings:undefined};
     const engine = AuctionMath.fork();
-    const book = indexListings(next.items,engine);
+    const book = indexListings(next.items);
     $("connection").textContent = "Preparing saved simulations…";
     const job = runTrials(next,book,engine,cache,orders,forecasts,false,trialCache);
     stagedWarmup = {...job,settings};
     let complete;
-    try { complete = await job.done; } finally { stagedWarmup = null; }
+    try { complete = await job.done; } finally { if (stagedWarmup?.done === job.done) stagedWarmup = null; }
+    if (!current()) return null;
     if (complete && settings === trialSettingsKey()) return {cache,orders,forecasts,settings};
   }
 }

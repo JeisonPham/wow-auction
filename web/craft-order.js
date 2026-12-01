@@ -179,6 +179,15 @@ function orderStatus(order) {
   if (order.error) return '<span title="' + esc(order.error) + '">Unavailable</span>';
   return craftCount(order);
 }
+const trialPercentFormat = new Intl.NumberFormat(undefined, {minimumFractionDigits:1,maximumFractionDigits:3});
+function orderPercent(value) {
+  return Number.isFinite(value) ? trialPercentFormat.format(value) + "%" : "—";
+}
+function orderDownside(order) {
+  if (!order?.casts || !Number.isFinite(order.p5)) return "—";
+  const wins = Number.isFinite(order.winPercent) ? "<br><small>" + orderPercent(order.winPercent) + " profitable</small>" : "";
+  return money(order.p5) + wins;
+}
 function optimizationResults(result) {
   const rates = [
     ["Mean gold/hour", hourly(result.hourlyMean)],
@@ -195,12 +204,14 @@ function optimizationResults(result) {
   const units = result.minPieces === result.maxPieces ? result.pieces.toLocaleString()
     : result.pieces.toLocaleString(undefined, {maximumFractionDigits: 2}) + " average (" + result.minPieces.toLocaleString() + "–" + result.maxPieces.toLocaleString() + " possible)";
   return "<h3>Recommended order</h3>" + simulationStats([
-    ["Crafts", result.casts.toLocaleString()], ["Finished pieces per filled order", units],
+    ["Crafts", result.casts.toLocaleString()],
+    ["Finished pieces per filled order", units],
     ["Expected net profit across all trials", money(result.profit)],
     ...rates,
     ["Middle 90% of net profits", money(result.p5) + " – " + money(result.p95)],
-    ["Chance of positive profit", result.winPercent.toFixed(1) + "%"],
-    ["Chance of filling within budget", result.fillPercent.toFixed(1) + "%"],
+    ["Chance of positive profit", orderPercent(result.winPercent)],
+    ["Chance of filling within budget", orderPercent(result.fillPercent)],
+    ["Gold to set aside at recorded prices", money(result.recordedSpend)],
     ["Mean cost per filled order, including postage", money(result.cost)],
     ["Mean postage per filled order", money(result.postage)],
     ["Mean sale proceeds per filled order", money(result.out)],

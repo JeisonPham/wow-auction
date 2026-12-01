@@ -45,12 +45,12 @@ function itemRoutesPanel(item) {
     const link = `<a href="${esc(routeHref(item,route,routePage.from))}">${esc(routeLabel(route)+" · "+route.name)}</a>`;
     const order = orderEstimate(item,route,calc(item,route,p),budget);
     const metrics = hasCrafts ? `<td>${isCraft(route) ? orderStatus(order) : "—"}</td>
-      <td>${money(order?.profit)}</td><td>${hourly(order?.hourlyMean)}</td>` : "";
+      <td>${money(order?.profit)}</td><td>${hourly(order?.hourlyMean)}</td><td>${orderDownside(order)}</td><td>${money(order?.recordedSpend)}</td>` : "";
     return `<tr><td>${link}</td>${metrics}</tr>`;
   }).join("");
   return `<section class="route-panel"><h2>Routes</h2>${hasCrafts ? itemBudgetForm(item) : ""}
     <div class="item-table-scroll"><table><thead><tr><th>Route</th>
-    ${hasCrafts ? "<th>Optimal order</th><th>Expected order profit</th><th>Mean gold/hour</th>" : ""}
+    ${hasCrafts ? "<th>Optimal order</th><th>Expected order profit</th><th>Mean gold/hour</th><th>5th-percentile profit</th><th>Gold to set aside</th>" : ""}
     </tr></thead><tbody>${body}</tbody></table></div></section>`;
 }
 

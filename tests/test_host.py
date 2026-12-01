@@ -3,6 +3,7 @@
 import gzip
 import json
 import os
+import re
 import secrets
 from statistics import median
 import subprocess
@@ -204,6 +205,38 @@ class HostTests(unittest.TestCase):
         else:
             self.fail("Updated dashboard snapshot was not published")
         by_id = {i["id"]:i for i in prepared["items"]}
+        def dashboard(scope):
+            headers = {"X-WoW-Dashboard": scope, "Accept-Encoding": "gzip"}
+            code, data, response = self.req("/api/dashboard", headers=headers)
+            self.assertEqual(code, 200)
+            self.assertEqual(response["X-WoW-Version"], prepared_headers["X-WoW-Version"])
+            self.assertNotEqual(response["ETag"], prepared_headers["ETag"])
+            self.assertEqual(self.req("/api/dashboard", headers={**headers, "If-None-Match": response["ETag"]})[0], 304)
+            return json.loads(gzip.decompress(data))
+
+        home = dashboard("home")
+        market = dashboard("market")
+        overview = dashboard("overview")
+        detail = dashboard("item/2000")
+        code, html, html_headers = self.req("/", headers={"Accept-Encoding":"gzip"})
+        self.assertEqual((code, html_headers["X-WoW-Version"]), (200, prepared_headers["X-WoW-Version"]))
+        html = gzip.decompress(html).decode()
+        embedded = re.search(r'<script id="home-data"[^>]*>(.*?)</script>', html, re.S)
+        self.assertEqual(json.loads(embedded[1]), home)
+        rows = re.search(r'<tbody id="body">(.*?)</tbody>', html, re.S)[1]
+        ordered = sorted(by_id, key=lambda k: (by_id[k]["name"].lower(), k))
+        self.assertEqual([int(n) for n in re.findall(r'item=(\d+)&amp;from=market', rows)], ordered[:40])
+        self.assertEqual([i["id"] for i in home["items"]], ordered[:40])
+        self.assertEqual(home["total_items"], len(ordered))
+        self.assertEqual([i["id"] for i in market["items"]], ordered)
+        self.assertTrue(all(not i["routes"] and "hours" not in i for i in market["items"]))
+        self.assertEqual(overview["delivery"], "overview")
+        self.assertEqual({i["id"] for i in overview["items"]}, {i for i in ordered if by_id[i]["routes"]})
+        self.assertEqual(overview["coverage_count"], sum(i["listed_units"] is not None for i in by_id.values()))
+        detail_items = {i["id"]: i for i in detail["items"]}
+        self.assertEqual(detail_items[2000], by_id[2000])
+        self.assertEqual(detail_items[1001]["hours"], by_id[1001]["hours"])
+        self.assertEqual(dashboard("item/4294967295")["items"], [])
         self.assertEqual(by_id[1001]["listing_detail"]["tiers"], [[2,11,2,5.5,4,4]])
         self.assertEqual(by_id[1001]["supply_demand"], {"points":[[5.5,4,6]],"pairs":1,"seconds":3600})
         import datetime
@@ -217,6 +250,13 @@ class HostTests(unittest.TestCase):
         self.assertGreater(results[by_id[1001]["unit_trial"]]["average"], 0)
         direct = next(route for route in by_id[2000]["routes"] if route["recipe_id"] == "b" and route["kind"] == "craft")
         simulations = {name: results[slot] for name, slot in direct["trials"].items()}
+        for slot in direct["trials"].values():
+            self.assertEqual(detail["trial_results"][str(slot)], results[slot])
+        rank = next(i for i in overview["items"] if i["id"] == 2000)
+        summary = next(r for r in rank["routes"] if r["recipe_id"] == "b" and r["kind"] == "craft")
+        optimal = overview["trial_results"][str(summary["trials"]["optimal"])]
+        for key in ("casts", "profit", "hourlyMean", "hourlyStd", "p5", "winPercent", "fillPercent", "recordedSpend"):
+            self.assertEqual(optimal[key], simulations["optimal"][key])
         self.assertEqual(set(simulations), {"batch", "order", "optimal"})
         self.assertEqual(simulations["order"]["current"], 22)
         self.assertEqual(simulations["order"]["target"], 1)
@@ -254,6 +294,7 @@ class HostTests(unittest.TestCase):
         code, body, _ = self.req("/api/dashboard", headers={"Accept-Encoding":"gzip"})
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(gzip.decompress(body))["trial_results"], results)
+        self.assertIn(b'id="home-data"', self.req("/")[1])
         self.assertEqual(json.loads(post(bundle)[1])["status"], "unchanged")
         self.assertEqual(
             json.loads(self.req("/api/scan-queue", token=self.token)[1])["items"],

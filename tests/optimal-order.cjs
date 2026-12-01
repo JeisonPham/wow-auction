@@ -8,6 +8,11 @@ const best = optimize({});
 assert.equal(best.casts,5);
 assert.equal(best.profit,70);
 assert.equal(best.cost,30);
+assert.equal(best.recordedSpend,30);
+const mail = {limit:1, lines:[{quantity:1,vendor:10}],
+  yield:{base:1,min:1,max:5,netPerUnit:100,returnStack:1}, settings:{mail:true,post:2,back:true}};
+assert.equal(optimize(mail).recordedSpend,22);
+assert.equal(optimize({...mail,bankroll:21}).recordedSpend,0);
 assert.equal(optimize({bankroll:12}).casts,2);
 assert.equal(optimize({bankroll:0}).casts,0);
 assert.equal(optimize({limit:3}).feasible,3);

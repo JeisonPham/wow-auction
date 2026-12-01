@@ -171,13 +171,19 @@ function fullRoute(item, r) {
     ${isCraft(r) ? `${itemBudgetForm(item)}<dl class="route-metrics">
       ${metric("Optimal order",orderStatus(order))}${metric("Expected order profit",money(order?.profit))}
       ${metric("Mean gold/hour",hourly(order?.hourlyMean))}${metric("Gold/hour standard deviation",hourly(order?.hourlyStd))}
-    </dl><p class="hint">${order?.error ? esc(order.error) : "The hourly estimate uses one optimal order at the recorded supply and budget. Orders shorter than an hour count once. Longer orders include their full cycle time."}</p>` : ""}
+      ${metric("Gold to set aside at recorded prices",money(order?.recordedSpend))}
+      ${metric("5th-percentile order profit",money(order?.casts ? order.p5 : null))}
+      ${metric("Profitable trials",orderPercent(order?.casts ? order.winPercent : null))}
+      ${metric("Reagent fill rate",orderPercent(order?.casts ? order.fillPercent : null))}
+    </dl><p class="hint">${order?.error ? esc(order.error) : "Gold to set aside covers recorded stack prices and planned postage at maximum yield. Fill rate measures reagent availability within budget. Auction exits assume the output sells. Hourly return counts one order over at least one hour, including cooldowns."}</p>` : ""}
     <h2>Batch preview · ${c.batch.toLocaleString()}${c.batch === 1 ? " run" : " runs"}</h2>
     <dl class="route-metrics">
       ${metric("Batch profit", money(b.net), profitability(b.net))}
       ${metric("Batch cost", money(b.cost))}${metric("Sale proceeds", money(b.out))}
+      ${r.kind === "craft_auction" ? metric("Break-even auction ask per piece", money(b.breakEvenAsk)) : ""}
       ${metric("Batch time", duration(b.seconds))}${isCraft(r) ? "" : metric("Repeat gold/hour", hourly(b.repeatGoldPerHour))}
     </dl>
+    ${r.kind === "craft_auction" ? '<p class="hint">The break-even ask assumes the planned output sells together. It covers the batch cost after the 5% auction cut and 15% sale reserve.</p>' : ""}
     <div class="route-actions">${itemLink(item.id,"Item prices and listings")}${isCraft(r) ? '<button class="sim-launch" aria-haspopup="dialog" data-sim-order>Estimate cost for a quantity</button><button class="sim-launch" aria-haspopup="dialog" data-optimize>Find optimal craft quantity</button>' + craftSimulationButton(r) : ""}<button data-copy>Copy Markdown</button></div>
     <div class="route-columns">
       <section class="route-panel"><h2>Production plan</h2>

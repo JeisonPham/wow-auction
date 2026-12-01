@@ -8,6 +8,11 @@ const dom = new JSDOM(fs.readFileSync("web/index.html", "utf8"), {
 const w = dom.window,
   d = w.document,
   at = Math.floor(Date.now() / 1000);
+let resizeFeeds;
+w.matchMedia = query => {
+  assert.equal(query,"(min-width: 1000px)");
+  return {matches:true, addEventListener: (_, listener) => { resizeFeeds = listener; }};
+};
 const route = {
   kind: "craft",
   name: "Buckle",
@@ -248,6 +253,21 @@ async function runSimulation() {
 }
 (async () => {
   for(let i=0;i<200 && !d.querySelector("#body>tr");i++) await wait();
+  assert.ok(d.body.classList.contains("market-view"));
+  assert.equal(d.querySelector("h1").textContent,"The Auction House");
+  assert.equal(d.querySelector("#catalog-size").textContent,"43");
+  assert.equal(d.querySelector("#recipe-count").textContent,"2,051");
+  assert.equal(d.querySelector("#coverage").textContent,"1");
+  assert.equal(d.querySelector("#market-feeds").open,true);
+  resizeFeeds({matches:false});
+  assert.equal(d.querySelector("#market-feeds").open,false);
+  const workspace = d.querySelector("#workspace");
+  let scrolled = false;
+  workspace.scrollIntoView = () => { scrolled = true; };
+  d.querySelector("#browse-prices").click();
+  assert.ok(scrolled);
+  assert.equal(d.activeElement.id,"search");
+  assert.equal(w.location.hash,"");
   assert.equal(d.querySelector("#batchSizeLabel").hidden, true);
   assert.equal(d.querySelector("#profitabilityLabel").hidden, true);
   assert.equal(d.querySelectorAll("#body>tr").length, 40);
@@ -270,6 +290,9 @@ async function runSimulation() {
   dialog.close();
   visit("/route?item=2000&exit=craft&path=direct&recipe=b");
   assert.match(d.querySelector(".route-metrics").textContent,/Optimal order2 crafts/);
+  assert.match(d.querySelector(".route-metrics").textContent,/Gold to set aside at recorded prices21c/);
+  assert.match(d.querySelector(".route-metrics").textContent,/5th-percentile order profit1s 77c/);
+  assert.match(d.querySelector(".route-metrics").textContent,/Profitable trials99.96%/);
   for (const [button, label] of [["data-sim-craft",/Mean batch cost/],["data-sim-order",/Finished pieces wanted/],["data-optimize",/Expected net profit/]]) {
     d.querySelector("["+button+"]").click();
     assert.match(d.querySelector("#sim-result").textContent,label);
@@ -287,12 +310,28 @@ async function runSimulation() {
   assert.match(d.querySelector("#sim-status").textContent, /5,000 trials completed/);
   assert.equal(d.querySelector("#sim-result").innerHTML, baseline, "an identical new snapshot reproduces the estimate");
   dialog.close();
-  visit("/#opportunities");
+  d.querySelector(".gold-action").click();
+  assert.equal(w.location.hash,"#opportunities");
+  assert.ok(!d.body.classList.contains("market-view"));
   function overviewRows() {
     return [...d.querySelectorAll("#body > tr")].map(row => row.textContent);
   }
   const uncappedRows = overviewRows();
   assert.match(uncappedRows.find(row => row.includes("Buckle")), /2 crafts/);
+  const filter = (id, value) => {
+    const el = d.querySelector("#" + id);
+    el.value = value;
+    el.oninput({ target: el });
+  };
+  for (const risk of ["wins90","positive_p5"]) {
+    filter("orderRisk",risk);
+    assert.equal(overviewRows().length,1);
+    assert.match(overviewRows()[0],/Buckle/);
+  }
+  filter("orderRisk","");
+  filter("sort","p5");
+  assert.match(overviewRows()[0],/Buckle/);
+  filter("sort","expected_profit");
   const jobsBeforeBudget = workerJobs;
   visit("/item?item=2000&from=opportunities");
   const budget = () => d.querySelector("#item-budget");
@@ -363,11 +402,6 @@ async function runSimulation() {
   const panel = d.querySelector("#training");
   assert.match(panel.textContent, /2,051 recipes checked/);
   assert.match(panel.textContent, /Level an alt with Engineering/);
-  const filter = (id, value) => {
-    const el = d.querySelector("#" + id);
-    el.value = value;
-    el.oninput({ target: el });
-  };
   assert.equal(new URL(d.querySelector("#tsm-desktop").href).port, "5800");
   assert.match(d.querySelector("#client-upload").textContent, /Last upload/);
   filter("level", "19");
@@ -679,6 +713,15 @@ async function runSimulation() {
   d.querySelector("[data-tsm]").click();
   await wait();
   assert.equal(copied, "Ore/exact/24c/x4");
+  Object.assign(ore,{lots:[[2,11,1]],listed_units:2,vendor_buy:9});
+  await refreshAndWait();
+  assert.match(d.querySelector(".route").textContent,/2 from auction \+ 1 from vendor/);
+  assert.match(d.querySelector(".route").textContent,/Ore × 1 · 9c/);
+  d.querySelector("[data-tsm]").click();
+  await wait();
+  assert.equal(copied,"Ore/exact/9c/x2");
+  Object.assign(ore,{lots:[[2,11,2]],listed_units:4,vendor_buy:null});
+  await refreshAndWait();
   const target = d.querySelector('[data-field="minProfit"]');
   target.value = 80;
   target.dispatchEvent(new w.Event("change", { bubbles: true }));

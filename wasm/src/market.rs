@@ -1,5 +1,5 @@
 use super::*;
-use crate::stacks::{self, Pricer};
+use crate::stacks::{self, Pricer, Purchase};
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -7,7 +7,7 @@ struct Book {
     entries: HashMap<u64, V>,
     observed: [Vec<u64>; 2],
     prices: HashMap<u64, Pricer>,
-    quotes: HashMap<(u64, u64), Option<(f64, u64)>>,
+    quotes: HashMap<(u64, u64, Option<u64>), Option<Purchase>>,
 }
 thread_local! {static BOOK:RefCell<Book>=RefCell::new(Book::default());}
 pub fn register(items: &V) -> Result<V> {
@@ -174,27 +174,36 @@ fn shopping_with(book: &mut Book, a: &V) -> V {
         let fresh = at > 0 && at >= cutoff;
         let need = uint(&line["quantity"]) * batch as u64;
         let v = vendor(line, entry, kind.starts_with("craft"));
-        let buy = if fresh && line["source"] != "bound" {
-            *book.quotes.entry((id, need)).or_insert_with(|| {
-                book.prices
-                    .get_mut(&id)?
-                    .buy(need, 1., 1., None, 250000)
-                    .filter(|(v, _)| safe(*v))
-            })
+        let plan = if fresh && line["source"] != "bound" && entry["auctionable"] != false {
+            *book
+                .quotes
+                .entry((id, need, v.map(f64::to_bits)))
+                .or_insert_with(|| book.prices.get_mut(&id)?.buy(need, 1., 1., v, 250000))
         } else {
             None
-        };
-        let (source, cost) = if let Some(v) =
-            v.filter(|v| buy.is_none_or(|(n, _)| v * need as f64 <= n))
-        {
-            let cost = v * need as f64;
-            fixed += cost;
-            ("vendor", Some(cost))
-        } else if let Some((cost, units)) = buy {
-            auction += cost;
-            observe(at);
-            orders.push(json!({"id":id,"name":line["name"],"vendor":v,"cost":cost,"units":units}));
-            ("checked", Some(cost))
+        }
+        .or_else(|| v.map(|price| Purchase::vendor(need, price)));
+        let mut priced = line.clone();
+        let (source, cost) = if let Some(plan) = plan.filter(|p| safe(p.cost)) {
+            let vendor_cost = v.unwrap_or(0.) * plan.vendor_units as f64;
+            let auction_cost = plan.cost - vendor_cost;
+            fixed += vendor_cost;
+            if plan.auction_units > 0 {
+                priced["auction_units"] = plan.auction_units.into();
+                auction += auction_cost;
+                observe(at);
+                orders.push(json!({"id":id,"name":line["name"],"vendor":v,"cost":auction_cost,"units":plan.auction_units}));
+            }
+            let source = if plan.auction_units == 0 {
+                "vendor"
+            } else if plan.vendor_units == 0 {
+                "checked"
+            } else {
+                priced["vendor_units"] = plan.vendor_units.into();
+                priced["vendor_batch_cost"] = vendor_cost.into();
+                "mixed"
+            };
+            (source, Some(plan.cost))
         } else {
             let insufficient = fresh && uint(&entry["listed_units"]) < need;
             short |= insufficient;
@@ -211,7 +220,7 @@ fn shopping_with(book: &mut Book, a: &V) -> V {
             }
             ("unpriced", None)
         };
-        inputs.push(update(line.clone(),json!({"source":source,"cost":cost.map(|x|x/batch),"unit_cost":cost.map(|x|x/need as f64),"listed_units":if fresh{&entry["listed_units"]}else{&V::Null}})));
+        inputs.push(update(priced,json!({"source":source,"cost":cost.map(|x|x/batch),"unit_cost":cost.map(|x|x/need as f64),"listed_units":if fresh{&entry["listed_units"]}else{&V::Null}})));
     }
     let cost = issue.is_empty().then_some(fixed + auction);
     if issue.is_empty() && !out.is_some_and(safe) {
@@ -305,6 +314,15 @@ pub fn summary(i: &V, r: &V, c: &V) -> V {
             r["proceeds"].as_f64().map(|p| p * batch),
         )
     };
+    // Smallest whole-copper ask per piece that covers the planned batch after fee and reserve.
+    let break_even = cost
+        .filter(|v| r["kind"] == "craft_auction" && safe(v.ceil()) && *v >= 0.)
+        .and_then(|v| {
+            let pieces = u128::from(uint(&r["quantity"])) * batch as u128;
+            (pieces > 0).then(|| (v.ceil() as u128 * 400).div_ceil(pieces * 323))
+        })
+        .filter(|ask| *ask <= MAX as u128)
+        .map(|ask| ask as u64);
     let net = out.zip(cost).map(|(o, c)| o - c);
     let seconds = timing["elapsed_seconds"]
         .as_f64()
@@ -314,7 +332,9 @@ pub fn summary(i: &V, r: &V, c: &V) -> V {
     let shortages: Vec<_> = rows(&r["inputs"])
         .iter()
         .filter_map(|l| {
-            let need = num(&l["quantity"]) * batch;
+            let need = l["auction_units"]
+                .as_f64()
+                .unwrap_or_else(|| num(&l["quantity"]) * batch);
             let listed = l["listed_units"].as_f64()?;
             (l["source"] != "vendor" && need > listed).then(|| {
                 format!(
@@ -329,7 +349,7 @@ pub fn summary(i: &V, r: &V, c: &V) -> V {
             })
         })
         .collect();
-    json!({"postage":postage,"net":net,"cost":cost,"out":out,"active":active,"seconds":seconds,"wait":seconds.zip(active).map(|(s,a)|((s-a)*10.).round().max(0.)/10.),"goldPerHour":net.zip(seconds).and_then(|(n,s)|ratio(n*0.36,s)),
+    json!({"breakEvenAsk":break_even,"postage":postage,"net":net,"cost":cost,"out":out,"active":active,"seconds":seconds,"wait":seconds.zip(active).map(|(s,a)|((s-a)*10.).round().max(0.)/10.),"goldPerHour":net.zip(seconds).and_then(|(n,s)|ratio(n*0.36,s)),
         "repeatGoldPerHour":net.zip(cycle).and_then(|(n,s)|ratio(n*0.36,s)),"shortages":shortages})
 }
 pub fn price_route(a: &V) -> V {

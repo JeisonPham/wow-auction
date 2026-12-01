@@ -19,7 +19,7 @@ pub(super) struct Market {
     pub state: Arc<Mutex<State>>,
     pub published: dashboard::Published,
     pub html: Arc<[u8]>,
-    prefix: String,
+    pub(super) prefix: String,
 }
 
 pub(super) struct Registry {
@@ -139,10 +139,15 @@ impl Registry {
                     )
                 })
                 .collect();
-            let html =
-                include_str!("../../web/index.html").replace("<!-- market options -->", &options);
+            let html = assets::INDEX
+                .replace("<!-- market options -->", &options)
+                .replace("href=\"/#", &format!("href=\"{}/#", s.path()))
+                .replace(
+                    "<span id=\"scope\">World of Warcraft</span>",
+                    &format!("<span id=\"scope\">{} / {}</span>", s.region, s.market),
+                );
             let state = restore(&c)?;
-            let published = dashboard::restored(&c, state.epoch);
+            let published = dashboard::restored(&c, state.epoch, &html, &s.path());
             entries.push(Arc::new(Market {
                 state: Arc::new(Mutex::new(state)),
                 config: Arc::new(c),

@@ -46,7 +46,7 @@ fn dispatch(command: &V) -> Result<V> {
             let mut lots = stacks::lots(&a[0])?;
             stacks::sort(&mut lots);
             json!(stacks::quote(&lots, uint(&a[1]), 1., 1., None, 250000)
-                .map(|(cost, units)| json!({"cost":cost,"units":units})))
+                .map(|plan| json!({"cost":plan.cost,"units":plan.auction_units})))
         }
         "shopping" => market::shopping(a),
         "percentile" => market::percentile(&a[0], uint(&a[1]), uint(&a[2])),

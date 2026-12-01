@@ -53,6 +53,7 @@ const q = quote();
 assert.equal(q.profit, 54); // sale 90 less ore 11, whole stack 15, vendor 6 and mail 4.
 assert.equal(q.orders[0].units, 2);
 assert.equal(q.orders[1].units, 4);
+assert.equal(q.inputs[1].auction_units, 4);
 assert.equal(q.orders[0].cap, 14);
 assert.equal(q.orders[1].cap, 10);
 assert.ok(
@@ -121,6 +122,30 @@ assert.equal(input(11, 90, {...entry, vendor_buy: null}).purchase_budget, null);
 assert.equal(input(6, 101).source, "estimate");
 assert.equal(input(2, 90, {...entry, auctionable: false}).source, "vendor");
 assert.equal(input(2, 90, {...entry, auctionable: false, vendor_buy: null}).source, "bound");
+const mixedOre = {...ore, vendor_buy:10, lots:[[1,1,9]], listed_units:9};
+const piece = {...item, vendor_sell:50};
+indexListings([mixedOre, piece]);
+const recipe = {kind:"craft", quantity:1, inputs:[{id:1,name:"Ore",quantity:10,source:"estimate"}]};
+const settings = {batch:1, minProfit:4};
+const shop = (r, cutoff = 10) => engine.call("shopping",piece,r,settings,0,cutoff);
+const split = shop(recipe);
+assert.deepEqual([split.cost,split.profit,split.capsReady,split.short],[19,31,true,false]);
+const [reagent] = split.inputs;
+assert.deepEqual([reagent.source,reagent.auction_units,reagent.vendor_units,reagent.vendor_batch_cost],["mixed",9,1,10]);
+assert.deepEqual([split.orders[0].units,split.orders[0].cap],[9,4]);
+assert.equal(shop(recipe,101).cost,100);
+assert.equal(shop({...recipe,kind:"vendor"}).cost,null);
+const preview = (r,c=settings) => engine.call("summary",piece,r,c);
+assert.equal(preview({...recipe,inputs:split.inputs,shopping:split}).shortages.length,0);
+const sale = {...recipe,kind:"craft_auction",quantity:2,cost:19};
+assert.equal(preview(sale).breakEvenAsk,12);
+assert.equal(preview(sale,{...settings,mail:true,stack:20,post:4}).breakEvenAsk,15);
+assert.equal(preview({...sale,cost:null}).breakEvenAsk,null);
+assert.equal(preview({...sale,kind:"craft"}).breakEvenAsk,null);
+const model = {batch:1,lines:split.inputs,proceeds:50,bankroll:100};
+assert.equal(engine.call("simulate",model,100,0,42).average,19);
+assert.ok(engine.call("simulate",model,500,100,42).low >= 10);
+assert.equal(engine.call("size",model,[1]).batches,1);
 console.log(
   "Whole-stack and commodity pricing, shared TSM budget, auction and disenchant exits, expiry and stock checks passed.",
 );

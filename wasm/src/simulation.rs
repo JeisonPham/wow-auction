@@ -28,6 +28,7 @@ struct Line {
     unit_cost: Option<f64>,
     cost: Option<f64>,
     vendor: Option<f64>,
+    vendor_batch_cost: Option<f64>,
     lots: Vec<Lot>,
     listed_units: Option<u64>,
 }
@@ -302,7 +303,12 @@ pub fn size(model: &V, returns: &[f64]) -> V {
     let available = rows(&model["lines"])
         .iter()
         .filter(|l| l["source"] != "vendor")
-        .filter_map(|l| Some((l["listed_units"].as_f64()? / (batch * num(&l["quantity"]))).floor()))
+        .filter_map(|l| {
+            let need = l["auction_units"]
+                .as_f64()
+                .unwrap_or(batch * num(&l["quantity"]));
+            Some((l["listed_units"].as_f64()? / need).floor())
+        })
         .fold(f64::INFINITY, f64::min);
     let fraction = kelly(returns);
     let target = fraction * bank;
@@ -344,7 +350,7 @@ fn order(m: &mut Model, trials: usize, sigma: f64, rng: &mut Random) -> Result<V
             .filter(|q| *q <= MAX as u64)
             .ok_or("Reagent quantity exceeds the supported range.")?;
         p.buy(need, f, s, l.vendor, 10000)
-            .map(|v| copper(v.0.ceil()))
+            .map(|plan| copper(plan.cost.ceil()))
             .transpose()
     };
     let current = prices
@@ -464,8 +470,12 @@ pub fn simulate(a: &V, forecast: bool) -> Result<V> {
         let mut draws = MarketDraws::default();
         let mut cost = fixed;
         for l in &auction {
-            let p = l.unit_cost.unwrap_or(0.) * draws.price(l.id, &mut rng, sigma);
-            if m.unit_only {
+            let factor = draws.price(l.id, &mut rng, sigma);
+            let p = l.unit_cost.unwrap_or(0.) * factor;
+            if let Some(vendor) = l.vendor_batch_cost {
+                let auction = (batch * l.cost.unwrap_or(0.) - vendor).round();
+                cost += vendor + (auction * factor).ceil();
+            } else if m.unit_only {
                 cost = p
             } else {
                 cost += batch

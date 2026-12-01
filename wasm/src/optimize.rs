@@ -148,6 +148,7 @@ struct Trade {
     cost: f64,
     postage: f64,
     cycle_seconds: f64,
+    reserved_cost: f64,
 }
 impl Trade {
     fn profit(&self) -> f64 {
@@ -261,10 +262,8 @@ impl Order {
                 stacks += need.div_ceil(input.stack);
             }
             // Reserve maximum return postage before rolling the actual craft yield.
-            if self
-                .budget
-                .is_some_and(|b| reagent + self.postage(stacks, n * u64::from(self.max)) > b)
-            {
+            let reserved_cost = reagent + self.postage(stacks, n * u64::from(self.max));
+            if self.budget.is_some_and(|budget| reserved_cost > budget) {
                 break;
             }
             let postage = self.postage(stacks, pieces);
@@ -274,6 +273,7 @@ impl Order {
                 cost: reagent + postage,
                 postage,
                 cycle_seconds,
+                reserved_cost,
             };
             if !safe(trade.cost) || !safe(trade.out) {
                 return Err("Order exceeds the supported copper range.".into());
@@ -381,8 +381,11 @@ pub fn optimize(args: &V) -> Result<V> {
     // A recommendation must fit the recorded book and budget before simulated
     // discounts. Use the same exact whole-stack purchase logic.
     let mut work = 0;
-    let mut observed_cap = 0;
-    order.trial(0, limit, false, &mut work, |n, _| observed_cap = n)?;
+    let mut recorded_costs = vec![0.];
+    order.trial(0, limit, false, &mut work, |_, trade| {
+        recorded_costs.push(trade.reserved_cost)
+    })?;
+    let observed_cap = (recorded_costs.len() - 1) as u64;
     order.sigma = sigma;
     order.spread = spread;
     let stochastic = observed_cap > 0
@@ -438,7 +441,7 @@ pub fn optimize(args: &V) -> Result<V> {
     }
     profits.sort_unstable_by(f64::total_cmp);
     let count = (filled as f64).max(1.);
-    let mut result = json!({"casts":best, "pieces":totals.pieces as f64/count,
+    let mut result = json!({"casts":best, "recordedSpend":recorded_costs[best], "pieces":totals.pieces as f64/count,
         "minPieces":best as u64*min, "maxPieces":best as u64*max,
         "cost":totals.cost/count,"postage":totals.postage/count,"out":totals.out/count,
         "profit":returns.mean, "profitStd":returns.std_dev(runs),

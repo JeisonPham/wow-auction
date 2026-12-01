@@ -1,3 +1,4 @@
+mod assets;
 mod blizzard;
 mod broker_poll;
 mod dashboard;
@@ -401,13 +402,15 @@ fn handle(mut r: Request, market: &markets::Market, path: &str) {
         return fail(r, 405, "unsupported method");
     }
     if path == "/api/dashboard" {
-        return dashboard::serve(r, &market.published);
+        return dashboard::serve(r, market, false);
     }
-    if path == "/auction.wasm" {
-        static MODULE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/auction.wasm"));
-        return respond(r, 200, "application/wasm", Arc::from(MODULE), None);
+    if let Some(asset) = assets::get(path) {
+        return asset.serve(r);
     }
-    if matches!(path, "/" | "/route" | "/item") {
+    if path == "/" {
+        return dashboard::serve(r, market, true);
+    }
+    if matches!(path, "/route" | "/item") {
         return respond(
             r,
             200,
@@ -416,26 +419,8 @@ fn handle(mut r: Request, market: &markets::Market, path: &str) {
             None,
         );
     }
-    let asset = match path {
-        "/calculations.js" => Some(("text/javascript", include_str!("../web/calculations.js"))),
-        "/app.css" => Some(("text/css", include_str!("../web/app.css"))),
-        "/warm.js" => Some(("text/javascript", include_str!("../web/warm.js"))),
-        "/item.js" => Some(("text/javascript", include_str!("../web/item.js"))),
-        "/supply-demand.js" => Some(("text/javascript", include_str!("../web/supply-demand.js"))),
-        "/app.js" => Some(("text/javascript", include_str!("../web/app.js"))),
-        "/route.js" => Some(("text/javascript", include_str!("../web/route.js"))),
-        "/craft-order.js" => Some(("text/javascript", include_str!("../web/craft-order.js"))),
-        "/history.js" => Some(("text/javascript", include_str!("../web/history.js"))),
-        "/shopping.js" => Some(("text/javascript", include_str!("../web/shopping.js"))),
-        "/price-simulation.js" => Some((
-            "text/javascript",
-            include_str!("../web/price-simulation.js"),
-        )),
-        "/healthz" => Some(("text/plain", "ok\n")),
-        _ => None,
-    };
-    if let Some((mime, text)) = asset {
-        return respond(r, 200, mime, text.as_bytes().into(), None);
+    if path == "/healthz" {
+        return respond(r, 200, "text/plain", Arc::from(&b"ok\n"[..]), None);
     }
     if path == "/api/price-history" {
         let Some(args) = r.url().split_once('?').and_then(|(_, q)| history::parse(q)) else {
@@ -661,7 +646,7 @@ fn start_workers(market: &Arc<markets::Market>) {
         });
     }
     let market = market.clone();
-    thread::spawn(move || dashboard::run(&market.config, &market.state, &market.published));
+    thread::spawn(move || dashboard::run(&market));
 }
 
 pub fn run() -> Result<()> {

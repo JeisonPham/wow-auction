@@ -19,15 +19,36 @@ pub fn sort(lots: &mut [Lot]) {
             .then(a[0].cmp(&b[0]))
     });
 }
+#[derive(Clone, Copy)]
+pub struct Purchase {
+    pub cost: f64,
+    pub auction_units: u64,
+    pub vendor_units: u64,
+}
+
+impl Purchase {
+    pub fn vendor(units: u64, price: f64) -> Self {
+        Self {
+            cost: units as f64 * price,
+            auction_units: 0,
+            vendor_units: units,
+        }
+    }
+
+    fn better_than(self, other: Self) -> bool {
+        (self.cost, self.auction_units) < (other.cost, other.auction_units)
+    }
+}
+
 fn greedy(
     lots: &[Lot],
     need: u64,
     price: f64,
     stock: f64,
     vendor: Option<f64>,
-) -> Option<(f64, u64)> {
+) -> Option<Purchase> {
     let (mut spent, mut units) = (0., 0);
-    let mut best = vendor.map(|v| (v * need as f64, need));
+    let mut best = vendor.map(|v| Purchase::vendor(need, v));
     for &[size, ask, listed] in lots {
         let ask = ask as f64 * price;
         if vendor.is_some_and(|v| ask >= v * size as f64) {
@@ -37,9 +58,13 @@ fn greedy(
         let remaining = need - units;
         let fill = remaining.div_ceil(size);
         if fill <= count {
-            let cost = spent + fill as f64 * ask;
-            if best.is_none_or(|b| cost < b.0) {
-                best = Some((cost, units + fill * size))
+            let plan = Purchase {
+                cost: spent + fill as f64 * ask,
+                auction_units: units + fill * size,
+                vendor_units: 0,
+            };
+            if best.is_none_or(|b| plan.better_than(b)) {
+                best = Some(plan);
             }
         }
         let take = count.min(remaining / size);
@@ -47,8 +72,13 @@ fn greedy(
         units += take * size;
         if let Some(v) = vendor {
             let cost = spent + (need - units) as f64 * v;
-            if best.is_none_or(|b| cost < b.0) {
-                best = Some((cost, need))
+            let plan = Purchase {
+                cost,
+                auction_units: units,
+                vendor_units: need - units,
+            };
+            if best.is_none_or(|b| plan.better_than(b)) {
+                best = Some(plan);
             }
         }
         if units == need {
@@ -105,7 +135,7 @@ impl Pricer {
         stock: f64,
         vendor: Option<f64>,
         limit: u64,
-    ) -> Option<(f64, u64)> {
+    ) -> Option<Purchase> {
         let mut best = greedy(&self.lots, need, price, stock, vendor)?;
         if !self.mixed || need > limit || (limit == 10000 && self.lots.len() as u64 * need > limit)
         {
@@ -141,14 +171,24 @@ impl Pricer {
             &self.cache.back().unwrap().2
         };
         let (cost, units) = curve[need as usize];
-        if (cost * price, units) < best {
-            best = (cost * price, units)
+        let plan = Purchase {
+            cost: cost * price,
+            auction_units: units,
+            vendor_units: 0,
+        };
+        if plan.better_than(best) {
+            best = plan;
         }
         if let Some(v) = vendor {
             for (n, (cost, _)) in curve.iter().enumerate().take(need as usize) {
                 let total = cost * price + (need - n as u64) as f64 * v;
-                if total < best.0 {
-                    best = (total, need)
+                let plan = Purchase {
+                    cost: total,
+                    auction_units: n as u64,
+                    vendor_units: need - n as u64,
+                };
+                if plan.better_than(best) {
+                    best = plan;
                 }
             }
         }
@@ -162,6 +202,6 @@ pub fn quote(
     stock: f64,
     vendor: Option<f64>,
     limit: u64,
-) -> Option<(f64, u64)> {
+) -> Option<Purchase> {
     Pricer::new(lots.to_vec()).buy(need, price, stock, vendor, limit)
 }

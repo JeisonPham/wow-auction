@@ -1,15 +1,19 @@
 //! Publish one immutable dashboard version. Navigation serves the previous completed version
 //! while the next one is prepared, including during a burst of market updates.
 use super::*;
-use flate2::{read::GzDecoder, write::GzEncoder, Compression};
+mod pages;
+use super::assets::{accepts_gzip, matches_tag, Body};
+use flate2::read::GzDecoder;
+use pages::Pages;
 use std::sync::RwLock;
 
 pub(super) struct Snapshot {
     tag: String,
-    plain: Arc<[u8]>,
-    gzip: Arc<[u8]>,
+    full: Body,
+    html: Body,
+    pages: Pages,
 }
-pub(super) type Published = RwLock<Option<Snapshot>>;
+pub(super) type Published = RwLock<Option<Arc<Snapshot>>>;
 
 // Bump the file version when a new dashboard cannot render the previous payload.
 fn cache_file(c: &Config) -> String {
@@ -19,19 +23,26 @@ fn cache_file(c: &Config) -> String {
     )
 }
 
-pub(super) fn restored(c: &Config, epoch: u128) -> Published {
+pub(super) fn restored(c: &Config, epoch: u128, template: &str, prefix: &str) -> Published {
     let load = || -> std::io::Result<Snapshot> {
         let gzip = fs::read(c.dir.join(cache_file(c)))?;
         let mut plain = Vec::new();
         GzDecoder::new(&gzip[..]).read_to_end(&mut plain)?;
+        let mut doc: Value = serde_json::from_slice(&plain)?;
+        let tag = format!("\"{epoch:x}-saved\"");
+        let pages = Pages::build(&mut doc, prefix);
         Ok(Snapshot {
-            tag: format!("\"{epoch:x}-saved\""),
-            plain: plain.into(),
-            gzip: gzip.into(),
+            html: homepage_html(template, &pages, &tag, &doc),
+            tag,
+            full: Body {
+                plain: plain.into(),
+                gzip: gzip.into(),
+            },
+            pages,
         })
     };
     let saved = match load() {
-        Ok(snapshot) => Some(snapshot),
+        Ok(snapshot) => Some(Arc::new(snapshot)),
         Err(error) => {
             if error.kind() != std::io::ErrorKind::NotFound {
                 eprintln!(
@@ -86,7 +97,8 @@ fn capture(c: &Config, s: &mut State, previous: Option<(u64, u64)>) -> Result<Op
     }))
 }
 
-pub(super) fn run(c: &Config, state: &Mutex<State>, published: &Published) {
+pub(super) fn run(market: &markets::Market) {
+    let (c, state, published) = (&market.config, &market.state, &market.published);
     let epoch = state.lock().unwrap().epoch;
     let mut previous = None;
     let mut trials = auction_calculations::prepared::TrialCache::default();
@@ -100,16 +112,22 @@ pub(super) fn run(c: &Config, state: &Mutex<State>, published: &Published) {
             })) => {
                 trials.update(&mut report);
                 auction_calculations::prepared::dashboard(&mut report, archive);
-                let plain = serde_json::to_vec(&report).expect("dashboard JSON");
-                drop(report);
-                let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
-                encoder.write_all(&plain).expect("memory buffer");
-                let gzip: Arc<[u8]> = encoder.finish().expect("memory buffer").into();
-                *published.write().unwrap() = Some(Snapshot {
-                    tag: format!("\"{epoch:x}-{}-{}\"", version.0, version.1),
-                    plain: plain.into(),
-                    gzip: Arc::clone(&gzip),
-                });
+                let full = Body::encode(serde_json::to_vec(&report).expect("dashboard JSON"));
+                let gzip = full.gzip.clone();
+                let pages = Pages::build(&mut report, &market.prefix);
+                let tag = format!("\"{epoch:x}-{}-{}\"", version.0, version.1);
+                let html = homepage_html(
+                    std::str::from_utf8(&market.html).unwrap(),
+                    &pages,
+                    &tag,
+                    &report,
+                );
+                *published.write().unwrap() = Some(Arc::new(Snapshot {
+                    tag,
+                    html,
+                    full,
+                    pages,
+                }));
                 if let Err(error) = save(&c.dir, &cache_file(c), &gzip) {
                     eprintln!(
                         "Saving prepared dashboard for {} / {}: {error}",
@@ -128,44 +146,141 @@ pub(super) fn run(c: &Config, state: &Mutex<State>, published: &Published) {
     }
 }
 
-pub(super) fn serve(r: Request, published: &Published) {
-    let accept = header(&r, "Accept-Encoding");
-    let gzip = accept.iter().flat_map(|v| v.split(',')).any(|v| {
-        let mut parts = v.trim().split(';');
-        parts
-            .next()
-            .is_some_and(|s| s.trim().eq_ignore_ascii_case("gzip"))
-            && parts.all(|p| {
-                p.trim()
-                    .strip_prefix("q=")
-                    .is_none_or(|n| n.parse::<f32>().is_ok_and(|v| v > 0.))
-            })
-    });
-    let snapshot = published.read().unwrap();
-    let Some(view) = snapshot.as_ref() else {
-        drop(snapshot);
+fn homepage_html(template: &str, pages: &Pages, tag: &str, report: &Value) -> Body {
+    let initial = std::str::from_utf8(&pages.home.plain)
+        .unwrap()
+        .replace('<', "\\u003c");
+    let embedded = format!(
+        "<script id=\"home-data\" type=\"application/json\" data-version='{}'>{initial}</script>",
+        tag
+    );
+    let mut html = template
+        .replace("<body>", "<body class=\"market-view\">")
+        .replace("<h1>Market prices</h1>", "<h1>The Auction <em>House</em></h1>")
+        .replace("<!-- homepage data -->",&embedded)
+        .replace("<thead id=\"head\"></thead>", "<thead id=\"head\"><tr><th>Item</th><th>Latest unit price</th><th>Checked average</th><th>Checked units</th><th>Last check</th></tr></thead>")
+        .replace("<tbody id=\"body\"></tbody>",&format!("<tbody id=\"body\">{}</tbody>",pages.home_rows));
+    for (id, count) in [
+        ("catalog-size", &report["total_items"]),
+        ("recipe-count", &report["catalog"]["recipes"]),
+        ("coverage", &report["coverage_count"]),
+    ] {
+        if let Some(n) = count.as_u64() {
+            let digits = n.to_string();
+            let mut grouped = String::new();
+            for (i, digit) in digits.char_indices() {
+                if i > 0 && (digits.len() - i) % 3 == 0 {
+                    grouped.push(',');
+                }
+                grouped.push(digit);
+            }
+            let start = format!("<dd id=\"{id}\">");
+            html = html.replace(&format!("{start}—"), &format!("{start}{grouped}"));
+        }
+    }
+    Body::encode(html.into_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn homepage_contains_market_totals_prices_and_versioned_art_before_scripts_run() {
+        let mut report = json!({
+            "catalog": {"recipes": 2051}, "trial_results": [],
+            "items": [{"id": 2840, "name": "Copper Bar", "estimate": 23, "listed_units": 0, "routes": []}]
+        });
+        let pages = Pages::build(&mut report, "/m/Forever-US/Normal-Alliance");
+        let body = homepage_html(&assets::INDEX, &pages, "\"test\"", &report);
+        let html = std::str::from_utf8(&body.plain).unwrap();
+        for fragment in [
+            "<body class=\"market-view\">",
+            "<dd id=\"catalog-size\">1</dd>",
+            "<dd id=\"recipe-count\">2,051</dd>",
+            "<dd id=\"coverage\">1</dd>",
+            "/m/Forever-US/Normal-Alliance/item?item=2840",
+            "<td>23c</td>",
+            "url(\"/auction-hall.webp?v=",
+            "url(\"/auction-hall-small.webp?v=",
+        ] {
+            assert!(html.contains(fragment), "{fragment}");
+        }
+    }
+}
+
+pub(super) fn serve(r: Request, market: &markets::Market, html: bool) {
+    let gzip = accepts_gzip(&r);
+    let Some(view) = market.published.read().unwrap().clone() else {
+        if html {
+            return respond(
+                r,
+                200,
+                "text/html; charset=utf-8",
+                market.html.clone(),
+                None,
+            );
+        }
         return reply(r, 202, json!({"status":"preparing"}));
     };
-    let tag = format!("W/{}", view.tag);
-    let matched = header(&r, "If-None-Match")
-        .iter()
-        .flat_map(|v| v.split(','))
-        .any(|v| v.trim() == tag || v.trim() == "*");
+    let requested = header(&r, "X-WoW-Dashboard");
+    let scope = if html {
+        "html"
+    } else {
+        requested.first().map(String::as_str).unwrap_or("full")
+    };
+    let item = scope
+        .strip_prefix("item/")
+        .and_then(|s| s.parse::<u32>().ok());
+    if !html && !matches!(scope, "full" | "overview" | "home" | "market") && item.is_none() {
+        return fail(r, 400, "unknown dashboard view");
+    }
+    let tag = format!("W/\"{}/{}\"", view.tag.trim_matches('"'), scope);
+    let matched = matches_tag(&r, &tag);
     let data = if matched {
         Arc::from([])
-    } else if gzip {
-        view.gzip.clone()
     } else {
-        view.plain.clone()
+        let detail;
+        let body = if html {
+            &view.html
+        } else if let Some(id) = item {
+            detail = view.pages.item(id.into());
+            &detail
+        } else if scope == "home" {
+            &view.pages.home
+        } else if scope == "market" {
+            &view.pages.market
+        } else if scope == "overview" {
+            &view.pages.overview
+        } else {
+            &view.full
+        };
+        if gzip {
+            body.gzip.clone()
+        } else {
+            body.plain.clone()
+        }
     };
-    drop(snapshot);
     let mut response = Response::new(
         tiny_http::StatusCode(if matched { 304 } else { 200 }),
         vec![
-            Header::from_bytes("Content-Type", "application/json").unwrap(),
+            Header::from_bytes(
+                "Content-Type",
+                if html {
+                    "text/html; charset=utf-8"
+                } else {
+                    "application/json"
+                },
+            )
+            .unwrap(),
             Header::from_bytes("ETag", tag).unwrap(),
+            Header::from_bytes("X-WoW-Version", view.tag.as_bytes()).unwrap(),
             Header::from_bytes("Cache-Control", "no-cache").unwrap(),
-            Header::from_bytes("Vary", "Accept-Encoding, X-WoW-Region, X-WoW-Market").unwrap(),
+            Header::from_bytes(
+                "Vary",
+                "Accept-Encoding, X-WoW-Dashboard, X-WoW-Region, X-WoW-Market",
+            )
+            .unwrap(),
         ],
         std::io::Cursor::new(data.clone()),
         Some(data.len()),

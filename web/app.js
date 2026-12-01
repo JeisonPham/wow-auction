@@ -65,7 +65,17 @@ const settingsKey = marketSettings ? "wam:" + marketSettings : "wam";
 $("marketSwitch").onchange = event => {
   location.assign(event.target.value + dashboardPath() + location.search + location.hash);
 };
-for (const link of document.querySelectorAll("nav a")) link.href = marketPrefix + "/" + link.hash;
+for (const link of document.querySelectorAll("nav a, [data-view-link]")) link.href = marketPrefix + "/" + link.hash;
+const wideScreen = window.matchMedia?.("(min-width: 1000px)");
+if (wideScreen) {
+  $("market-feeds").open = wideScreen.matches;
+  wideScreen.addEventListener("change", event => { $("market-feeds").open = event.matches; });
+}
+$("browse-prices").onclick = event => {
+  event.preventDefault();
+  $("search").focus({preventScroll:true});
+  $("workspace").scrollIntoView({block:"start"});
+};
 let saved = {};
 try {
   saved = JSON.parse(sessionStorage[settingsKey] || (!marketPrefix && sessionStorage.wam) || "{}");
@@ -87,10 +97,8 @@ const save = () => {
 };
 let report,
   listingBook = new Map(),
-  busy = false,
   offline = "",
-  rows = [],
-  etag;
+  rows = [];
 let routePage;
 function view() {
   if (routePage?.detail) return "market";
@@ -138,7 +146,11 @@ function setup() {
   const v = view(),
     p = prefs();
   $("overview-budget").hidden = !!routePage || v === "market";
-  document.querySelector("h1").textContent = titles[v];
+  const landing = !routePage && v === "market";
+  document.body.classList.toggle("market-view", landing);
+  const heading = document.querySelector("h1");
+  if (landing) heading.innerHTML = "The Auction <em>House</em>";
+  else heading.textContent = titles[v];
   document.querySelectorAll("nav a").forEach((a) => {
     if (a.hash === "#" + v) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
@@ -147,6 +159,8 @@ function setup() {
   $("level").value = p.level;
   $("route").value = p.route || "";
   $("profitability").value = p.profitability || "";
+  $("orderRisk").value = p.orderRisk || "";
+  $("orderRiskLabel").hidden = v === "market" || !!routePage;
   $("pricing").value = p.pricing || "forecast";
   $("floor").value = p.floor || "0";
   $("trainingCost").value = p.trainingCost || "";
@@ -171,6 +185,7 @@ function setup() {
       : [
           ["expected_profit", "Highest expected order profit"],
           ["gold_per_hour", "Highest mean gold/hour"],
+          ["p5", "Highest 5th-percentile order profit"],
           ["profit", "Highest profit per run"],
           ["name", "Item name"],
           v === "professions"
@@ -286,10 +301,12 @@ function pathSteps(r, batch) {
 function trainingPlans(rows) {
   const byHour = prefs().sort === "gold_per_hour";
   const byOrder = prefs().sort === "expected_profit";
+  const byDownside = prefs().sort === "p5";
+  const byOptimal = byOrder || byHour || byDownside;
   const list = rows.length ? AuctionMath.call("training", rows.map(({r, order}) => ({
-    kind:r.kind, profit:byHour || byOrder ? order?.profit : r.profit,
-    score:byHour ? order?.hourlyMean : byOrder ? order?.profit : r.profit,
-    ready:r.ready, stock:byHour || byOrder ? null : r.stock, profession:r.profession,
+    kind:r.kind, profit:byOptimal ? order?.profit : r.profit,
+    score:byDownside ? (order?.casts ? order.p5 : null) : byHour ? order?.hourlyMean : byOrder ? order?.profit : r.profit,
+    ready:r.ready, stock:byOptimal ? null : r.stock, profession:r.profession,
   }))).map(index => rows[index]) : [];
   const trainingGold = Number(prefs().trainingCost);
   const payback = (profit) =>
@@ -312,7 +329,7 @@ function trainingPlans(rows) {
     "</p>" +
     (list.length
       ? "<p>Highest projected " +
-        (byHour ? "mean gold/hour for the optimal order" : byOrder ? "expected order profit" : "profit per craft") +
+        (byDownside ? "5th-percentile order profit" : byHour ? "mean gold/hour for the optimal order" : byOrder ? "expected order profit" : "profit per craft") +
         " requiring training or a roster check, by profession. Enter the gold you expect to spend on training and patterns to see how many crafts would repay it.</p><ul>" +
         list
           .map(
@@ -338,6 +355,10 @@ function trainingPlans(rows) {
   );
 }
 function render(preserveDraft = false) {
+  if (report && !canDisplay(report, desiredPage())) {
+    switchPage();
+    return;
+  }
   const v = view(),
     p = prefs(),
     market = v === "market",
@@ -357,15 +378,15 @@ function render(preserveDraft = false) {
       desktop.href = url.href;
     }
     $("count").textContent = tsm.count.toLocaleString();
-    $("source").textContent = tsm.source;
+    $("source").textContent = tsm.source && tsm.source !== "None" ? tsm.source : "Awaiting the first TSM price feed";
     if (report.catalog?.desktop_at && tsm.source !== "Desktop AppHelper") {
       $("source").textContent += " · Desktop last synced " + timestamp(report.catalog.desktop_at);
     }
     $("client-upload").textContent = report.uploaded_at
       ? "Last upload " + timestamp(report.uploaded_at)
       : "Awaiting first client upload";
-    $("age").textContent = age(tsm.observed_at);
-    $("observed").textContent = timestamp(tsm.observed_at);
+    $("age").textContent = tsm.observed_at ? age(tsm.observed_at) : "";
+    $("observed").textContent = tsm.observed_at ? timestamp(tsm.observed_at) : "";
     const blizzard = report.blizzard;
     $("blizzard-stats").hidden = !blizzard?.enabled;
     if (blizzard?.enabled) {
@@ -388,9 +409,11 @@ function render(preserveDraft = false) {
       if (broker.pull_error) info.push(broker.pull_error);
       $("broker-observed").textContent = info.join(" · ");
     }
-    $("coverage").textContent = items
-      .filter((i) => i.listed_units != null)
-      .length.toLocaleString();
+    if (market && !routePage) {
+      $("catalog-size").textContent = (report.total_items ?? items.length).toLocaleString();
+      $("recipe-count").textContent = report.catalog?.recipes?.toLocaleString() ?? "—";
+      $("coverage").textContent = (report.coverage_count ?? items.filter(i => i.listed_units != null).length).toLocaleString();
+    }
     $("updated").textContent =
       "Report updated " + timestamp(report.generated_at);
   }
@@ -416,10 +439,9 @@ function render(preserveDraft = false) {
     return;
   }
   const profs = new Set();
+  const needle = p.search.trim().toLowerCase();
   for (const i of items) {
-    const match = (i.name + " " + i.id)
-      .toLowerCase()
-      .includes(p.search.trim().toLowerCase());
+    const match = !needle || (i.name + " " + i.id).toLowerCase().includes(needle);
     if (market) {
       if (match) rows.push({ i, key: String(i.id) });
       continue;
@@ -448,14 +470,16 @@ function render(preserveDraft = false) {
       )
         continue;
       if (
-        (match ||
-          r.name.toLowerCase().includes(p.search.trim().toLowerCase())) &&
+        (match || r.name.toLowerCase().includes(needle)) &&
         (!p.profession || prof === p.profession) &&
         (!p.level ||
           (r.required_character_level != null &&
             r.required_character_level <= Number(p.level)))
       ) {
-        rows.push({ i, r, order:orderEstimate(i,r,calc(i,r,p),null), key: i.id + "-" + index });
+        const order = orderEstimate(i,r,calc(i,r,p),null);
+        if (p.orderRisk === "positive_p5" && !(order?.casts > 0 && order.p5 > 0)) continue;
+        if (p.orderRisk === "wins90" && !(order?.casts > 0 && order.winPercent >= 90)) continue;
+        rows.push({ i, r, order, key: i.id + "-" + index });
       }
     }
   }
@@ -470,23 +494,26 @@ function render(preserveDraft = false) {
     ],
     p.profession,
   );
-  const num = (x) =>
-    ({
-      profit: x.r?.profit,
-      expected_profit: x.order?.profit,
-      gold_per_hour: x.order?.hourlyMean,
-      estimate: x.i.estimate,
-      units: x.i.listed_units,
-      stock: { verified: 2, estimated: 1, insufficient: 0 }[x.r?.stock],
-      level: -(x.r?.required_character_level ?? Infinity),
-    })[p.sort] ?? -Infinity;
-  rows.sort(
+  const stockRank = { verified: 2, estimated: 1, insufficient: 0 };
+  const score = {
+    profit: x => x.r?.profit,
+    expected_profit: x => x.order?.profit,
+    gold_per_hour: x => x.order?.hourlyMean,
+    p5: x => x.order?.casts ? x.order.p5 : null,
+    estimate: x => x.i.estimate,
+    units: x => x.i.listed_units,
+    stock: x => stockRank[x.r?.stock],
+    level: x => -(x.r?.required_character_level ?? Infinity),
+  }[p.sort];
+  if (report?.delivery !== "home" && !(report?.delivery === "market" && p.sort === "name")) rows.sort(
     (a, b) =>
-      (p.sort === "name" ? 0 : num(b) - num(a)) ||
+      (score ? (score(b) ?? -Infinity) - (score(a) ?? -Infinity) : 0) ||
+      (market && a.i.market_rank != null && b.i.market_rank != null ? a.i.market_rank - b.i.market_rank : 0) ||
       a.i.name.localeCompare(b.i.name) ||
       a.i.id - b.i.id,
   );
-  p.page = Math.min(p.page, Math.max(0, Math.ceil(rows.length / 40) - 1));
+  const totalRows = report?.delivery === "home" ? report.total_items : rows.length;
+  p.page = Math.min(p.page, Math.max(0, Math.ceil(totalRows / 40) - 1));
   const start = p.page * 40;
   const showBatch =
     !market &&
@@ -510,6 +537,7 @@ function render(preserveDraft = false) {
           "Optimal order",
           "Expected order profit",
           "Mean gold/hour",
+          "5th-percentile profit",
           "Stock",
           ...(showBatch ? ["Batch estimate"] : []),
         ]
@@ -523,6 +551,7 @@ function render(preserveDraft = false) {
     .map(({ i, r, order, key }, j) => {
       const open = market && !!p.open[key],
         idx = start + j;
+      const expansion = open && isTableSlice(report) ? expandedMarketItem(i) : null;
       const cells = market
         ? [
             money(i.estimate) + (i.estimate_source ? "<br><small>" + esc(priceObservation(i)) + "</small>" : ""),
@@ -563,6 +592,7 @@ function render(preserveDraft = false) {
             isCraft(r) ? orderStatus(order) : "—",
             money(order?.profit),
             hourly(order?.hourlyMean) + (order?.hourlyStd != null ? "<br><small>SD " + hourly(order.hourlyStd) + "</small>" : ""),
+            orderDownside(order),
             '<span class="' +
               esc(r.stock) +
               '">' +
@@ -589,16 +619,18 @@ function render(preserveDraft = false) {
               : ""),
         );
       }
-      const title = esc(i.name) + ' <span class="id">#' + i.id + '</span>';
+      const title = '<span class="item-name">' + esc(i.name) + '</span> <span class="id">#' + i.id + '</span>';
       const rowLink = market
         ? '<button class="rowname" data-row="' + idx + '" aria-expanded="' + open + '">' +
-          (open ? "▾ " : "▸ ") + title + '</button>'
+          title + '</button>'
         : '<a class="rowname" aria-label="' + esc(i.name + " · " + routeLabel(r)) + '" href="' + esc(routeHref(i, r, v)) + '">' + title + '</a>';
       return (
         (market ? '<tr>' : '<tr class="route-row">') + '<td>' + rowLink + (market ? ' ' + itemLink(i.id, "Prices and listings") : '') + '</td>' +
         cells.map((x) => "<td>" + x + "</td>").join("") +
         "</tr>" +
-        (open
+        (open && expansion && !expansion.ready
+          ? '<tr><td colspan="' + (cells.length + 1) + '"><p role="status">'+esc(expansion.error || "Loading item details…")+'</p></td></tr>'
+          : open
           ? '<tr><td colspan="' +
             (cells.length + 1) +
             '"><div class="detail"><p class="hint">' +
@@ -631,16 +663,16 @@ function render(preserveDraft = false) {
     ? ""
     : !report
       ? "Waiting for the first report…"
-      : items.length === 0
+      : (report.total_items ?? items.length) === 0
         ? "Awaiting market data. A public price update or a scanner upload will populate this view."
         : v === "professions" && !p.search
           ? "No matching profession routes. Adjust the filters or wait for current prices."
           : "No matching items or routes.";
   $("range").textContent = rows.length
-    ? start + 1 + "–" + Math.min(start + 40, rows.length) + " of " + rows.length
+    ? start + 1 + "–" + Math.min(start + 40, totalRows) + " of " + totalRows
     : "0 results";
   $("prev").disabled = start === 0;
-  $("next").disabled = start + 40 >= rows.length;
+  $("next").disabled = start + 40 >= totalRows;
   save();
 }
 function priceObservation(item) {
@@ -652,6 +684,8 @@ function priceObservation(item) {
   ].filter(Boolean).join(" · ");
 }
 function lineBasis(line, route) {
+  if (line.source === "mixed") return line.auction_units + " from auction + " + line.vendor_units +
+    " from vendor (" + money(line.vendor_batch_cost) + " vendor spend per batch)";
   if (route.percentileMode && line.quote_status) {
     if (line.source === "vendor" || line.source === "bound") return line.source;
     if (line.source === "percentile") {
@@ -788,6 +822,7 @@ function openSimulation(name, model, shortages, at, preserveDraft = false) {
             checked: "In-game scan",
             estimate: listingBook.get(line.id)?.estimate_source || report.tsm.source,
             vendor: "Vendor",
+            mixed: line.source === "mixed" ? lineBasis(line, {}) : "",
           }[line.source],
         ) +
         "</td></tr>",
@@ -1078,6 +1113,7 @@ function calc(i, r, preferences = prefs()) {
 }
 let routeQuotes = new WeakMap(), forecastQuotes = new WeakMap();
 function purchaseVariant(i,r,c,p,snapshot,engine,cutoff) {
+  registerListings(snapshot,engine);
   const age = p.pricing === "percentile" ? (snapshot.depth_max_age ?? 21600) : (snapshot.shopping_max_age ?? 900);
   cutoff ??= engine.scalar.quote_cutoff(Date.now(),age);
   return engine.call("priceRoute",itemForPricing(i),routeForPricing(r),c,p.pricing,Number(p.floor || 0),cutoff);
@@ -1089,6 +1125,7 @@ function pricedRoute(i, r, preferences = prefs()) {
   const c = calc(i, r, preferences);
   const age = basis === "percentile" ? (report.depth_max_age ?? 21600) : (report.shopping_max_age ?? 900);
   const cutoff = AuctionMath.scalar.quote_cutoff(Date.now(), age);
+  registerListings(report);
   const epoch = AuctionMath.scalar.freshness_epoch(cutoff, basis === "percentile");
   const key = JSON.stringify([basis, c, preferences.floor, epoch]);
   let variants = routeQuotes.get(r);
@@ -1107,9 +1144,6 @@ function forecastRoute(item, route, cache = forecastQuotes, reuse) {
   const cacheKey = ["forecast", sigma, range?.min, range?.max].join("/");
   const cached = cache.get(route);
   if (cached?.key === cacheKey) return cached.route;
-  const output = craftYield(item, route, {mail: false});
-  if (range) Object.assign(output, range);
-  const model = {batch: 1, lines: route.inputs, proceeds: route.proceeds, yield: output};
   // Repeatable screening trials keep the table stable when filtering or navigating.
   let forecast = sigma === 10 && (!range || sameYield(range,route)) && route.screening;
   if (!forecast) {
@@ -1117,6 +1151,9 @@ function forecastRoute(item, route, cache = forecastQuotes, reuse) {
       // Cold loads can draw the table while custom one-run estimates are queued.
       return {...route,baseRoute:route,forecast:{},pendingForecast:true,cost:null,proceeds:null,profit:null};
     }
+    const output = craftYield(item, route, {mail: false});
+    if (range) Object.assign(output, range);
+    const model = {batch: 1, lines: route.inputs, proceeds: route.proceeds, yield: output};
     const results = reuse?.cache ?? trialCache;
     const key = "screen/" + trialKey({...model,itemId:item.id},512,sigma);
     forecast = results.get(key) || reuse?.previousCache?.get(key) || AuctionMath.call("forecast",model,512,sigma,item.id);
@@ -1276,6 +1313,12 @@ function shoppingPanel(r, c, input) {
     );
   if (!q.orders.length)
     return text + "<p>This route buys all inputs from vendors.</p>";
+  const topUps = q.inputs.filter(line => line.source === "mixed");
+  if (topUps.length) {
+    text += "<p>Buy the remaining units from a vendor. These costs are included in the ceilings below.</p><ul>" +
+      topUps.map(line => "<li>" + esc(line.name) + " × " + line.vendor_units + " · " +
+        money(line.vendor_batch_cost) + "</li>").join("") + "</ul>";
+  }
   text +=
     "<p>Oldest listing used " +
     esc(timestamp(q.oldest)) +
@@ -1354,7 +1397,8 @@ main.onclick = async (e) => {
     render();
     $("routePage").querySelector('[data-period="' + btn.dataset.period + '"]').focus({preventScroll:true});
   } else if (btn.dataset.row != null) {
-    const key = rows[+btn.dataset.row].key;
+    const {key,i} = rows[+btn.dataset.row];
+    if (expansions.get(i)?.error) expansions.delete(i);
     prefs().open[key] = !prefs().open[key];
     render();
     document.querySelector('[data-row="' + btn.dataset.row + '"]')?.focus();
@@ -1453,6 +1497,7 @@ for (const key of [
   "access",
   "route",
   "profitability",
+  "orderRisk",
   "pricing",
   "floor",
   "trainingCost",
@@ -1471,60 +1516,199 @@ $("next").onclick = () => {
   prefs().page++;
   render();
 };
-async function refresh() {
-  if (busy) return;
-  busy = true;
-  try {
-    await AuctionMath.load();
-    const res = await fetch(marketPrefix + "/api/dashboard", {
-      headers: etag ? { "If-None-Match": etag } : {},
-      cache: "no-store",
-    });
-    if (res.status === 202) {
-      $("connection").textContent = "Preparing dashboard…";
-      setTimeout(refresh, 1000);
+// The initial market page is embedded in the HTML. Other representations are
+// keyed by server generation so a chart can never use another scan's trials.
+const pageCache = new Map(), pageRequests = new Map();
+let activePage, loadingPage, publishedVersion, loadSequence = 0;
+const isTableSlice = data => ["home","market","overview"].includes(data?.delivery);
+function desiredPage() {
+  if (routePage) return "item/" + routePage.item;
+  const p = prefs();
+  if (view() === "market")
+    return !p.search && (!p.sort || p.sort === "name") && !p.page ? "home" : "market";
+  const shared = saved.simulation || {};
+  return ["listings","percentile"].includes(p.pricing) || saved.batchSize !== 1 ||
+    (shared.volatility ?? 10) !== 10 || (shared.trials ?? 5000) !== 5000 ||
+    (shared.stockSpread ?? 10) !== 10 || (saved.optimizer?.limit ?? 100) !== 100 ||
+    Object.keys(saved.yieldRanges || {}).length ||
+    Object.values(p.calc || {}).some(c => c.mail || (validBatch(c.batch) && c.batch !== 1))
+    ? "full" : "overview";
+}
+function canDisplay(data, scope) {
+  if (!data) return false;
+  return (!data.delivery && (!publishedVersion || scope !== "home")) || data.delivery === scope ||
+    (data.delivery === "item" && scope === "item/" + data.focus_item);
+}
+function remember(scope, entry) {
+  pageCache.delete(scope);
+  pageCache.set(scope,entry);
+  if (pageCache.size > 16) pageCache.delete(pageCache.keys().next().value);
+}
+function requestPage(scope, previous) {
+  if (pageRequests.has(scope)) return pageRequests.get(scope);
+  const read = (async () => {
+    const headers = {"X-WoW-Dashboard":scope};
+    if (previous?.etag) headers["If-None-Match"] = previous.etag;
+    const res = await fetch(marketPrefix + "/api/dashboard",{headers,cache:"no-cache"});
+    if (res.status === 202) return null;
+    if (res.status === 304 && previous) return previous;
+    if (!res.ok) throw Error("HTTP " + res.status);
+    return {data:await res.json(),version:res.headers.get("X-WoW-Version"),etag:res.headers.get("etag")};
+  })().finally(() => pageRequests.delete(scope));
+  pageRequests.set(scope,read);
+  return read;
+}
+// A market row can be expanded directly on the small homepage. Its charts and
+// published unit simulation come from the exact same version as the row.
+const expansions = new WeakMap();
+function expandedMarketItem(item) {
+  const known = expansions.get(item);
+  if (known) return known;
+  const state = {ready:false};
+  expansions.set(item,state);
+  const parent = activePage, scope = "item/" + item.id;
+  (async () => {
+    let entry = pageCache.get(scope) || await requestPage(scope);
+    if (activePage !== parent) { expansions.delete(item); return; }
+    if (!entry || entry.version !== parent.version) {
+      expansions.delete(item);
+      setTimeout(refresh,0);
       return;
     }
-    if (res.status !== 304) {
-      if (!res.ok) throw Error("HTTP " + res.status);
-      const next = await res.json();
-      const prepared = await prepareSnapshot(next);
-      activeWarmup?.stop();
-      trialCache = prepared.cache;
-      optimalOrders = prepared.orders;
-      warmingSettings = prepared.settings;
-      listingBook = indexListings(next.items);
-      routeQuotes = new WeakMap();
-      forecastQuotes = prepared.forecasts;
-      report = next;
-      warmTrials();
-      refreshOpenSimulation();
-      timingCache.clear();
-      archivedSeries.clear();
-      warmCustomRoutes();
-      etag = res.headers.get("etag");
+    const detail = entry.data.items.find(i => i.id === item.id);
+    if (!detail) throw Error("Item details unavailable.");
+    await AuctionMath.load();
+    if (activePage !== parent) { expansions.delete(item); return; }
+    remember(scope,entry);
+    Object.assign(item,detail);
+    Object.assign(report.trial_results ??= {},entry.data.trial_results);
+    state.ready = true;
+    if (!routePage && prefs().open[item.id]) render(true);
+  })().catch(error => {
+    state.error = error.message;
+    if (activePage === parent && !routePage) render(true);
+  });
+  return state;
+}
+// Prefetch the linked item's prepared payload while the user points or tabs to it.
+let prefetchTimer;
+function prefetchLink(event) {
+  clearTimeout(prefetchTimer);
+  if (!report?.delivery) return;
+  const link = event.target.closest?.("a[href]") || event.target.closest?.(".route-row")?.querySelector("a");
+  if (!link) return;
+  const url = new URL(link.href);
+  if (url.origin !== location.origin || !["/route","/item"].some(path => url.pathname === marketPrefix + path)) return;
+  const id = url.searchParams.get("item");
+  if (!/^\d+$/.test(id)) return;
+  const scope = "item/" + id, version = publishedVersion;
+  if (pageCache.has(scope)) return;
+  prefetchTimer = setTimeout(async () => {
+    try {
+      const entry = await requestPage(scope);
+      if (entry && version === publishedVersion && entry.version === version && !pageCache.has(scope)) remember(scope,entry);
+    } catch { /* A click retries a failed prefetch. */ }
+  },75);
+}
+main.addEventListener("pointerover",prefetchLink);
+main.addEventListener("focusin",prefetchLink);
+function activatePage(entry) {
+  if (entry.version !== publishedVersion || !entry.version) pageCache.clear();
+  publishedVersion = entry.version;
+  remember(entry.scope,entry);
+  activeWarmup?.stop();
+  activePage = entry;
+  trialCache = entry.prepared.cache;
+  optimalOrders = entry.prepared.orders;
+  warmingSettings = entry.prepared.settings;
+  forecastQuotes = entry.prepared.forecasts;
+  routeQuotes = new WeakMap();
+  report = entry.data;
+  listingBook = entry.book ??= indexListings(report.items);
+  timingCache.clear();
+  archivedSeries.clear();
+  warmCustomRoutes();
+  warmTrials();
+  refreshOpenSimulation();
+}
+function switchPage() {
+  const scope = desiredPage();
+  const cached = pageCache.get(scope);
+  if (cached?.prepared && cached.version === publishedVersion) {
+    ++loadSequence;
+    loadingPage = null;
+    stagedWarmup?.stop();
+    activatePage(cached);
+    render();
+    return;
+  }
+  if (routePage) {
+    const name = listingBook.get(routePage.item)?.name || "Item details";
+    document.querySelector("h1").textContent = name;
+    $("routePage").innerHTML = '<p role="status">Loading ' + esc(name) + '…</p>';
+  } else {
+    $("body").replaceChildren();
+    $("empty").textContent = "Loading market rows…";
+  }
+  refresh(true);
+}
+async function refresh(useCached = false) {
+  const wanted = desiredPage();
+  const scope = report && !report.delivery && !publishedVersion ? "full" : wanted;
+  if (loadingPage === scope) return;
+  const seq = ++loadSequence;
+  loadingPage = scope;
+  stagedWarmup?.stop();
+  const current = () => seq === loadSequence;
+  try {
+    const prior = activePage?.scope === scope ? activePage : pageCache.get(scope);
+    let entry = pageCache.get(scope);
+    const load = useCached === true && entry && entry !== activePage ? entry : requestPage(scope,prior);
+    [entry] = await Promise.all([load, ["home","market"].includes(scope) ? undefined : AuctionMath.load()]);
+    if (!current()) return;
+    if (!entry) {
+      $("connection").textContent = "Preparing dashboard…";
+      setTimeout(() => { if (current()) refresh(); },1000);
+      return;
     }
+    if (["home","market"].includes(scope) && !isTableSlice(entry.data)) await AuctionMath.load();
+    if (!current()) return;
+    const changed = entry !== activePage;
+    if (changed) {
+      entry.prepared ??= await prepareSnapshot(entry.data,current);
+      if (!current() || !entry.prepared) return;
+      entry.scope = entry.data.delivery ? scope : "full";
+      activatePage(entry);
+    }
+    const recovered = !!offline;
     offline = "";
     $("connection").textContent = "Connected";
     $("connection").className = "online";
-  } catch (e) {
-    offline =
-      "Connection lost. " +
-      (report ? "Showing the last received report. " : "") +
-      e.message;
+    if (changed || recovered || ["listings","percentile"].includes(prefs().pricing)) render(true);
+  } catch (error) {
+    if (!current()) return;
+    offline = "Connection lost. " + error.message;
     $("connection").textContent = "Offline";
     $("connection").className = "";
+    $("notice").hidden = false;
+    $("notice").textContent = offline;
+    if (!report || canDisplay(report,wanted)) render(true);
+    else if (routePage) $("routePage").textContent = "Page could not be loaded. Use Refresh to retry.";
+    else $("empty").textContent = "Page could not be loaded. Use Refresh to retry.";
   } finally {
-    busy = false;
-    render(true);
+    if (current()) loadingPage = null;
   }
 }
 $("refresh").onclick = refresh;
 let lastAddress = location.href;
 function locationChanged() {
   if (lastAddress === location.href) return;
+  ++loadSequence;
+  loadingPage = null;
+  stagedWarmup?.stop();
   lastAddress = location.href;
   setup();
+  if (!report) refresh();
 }
 function navigateDashboard(href) {
   if (location.href === href) return;
@@ -1561,5 +1745,15 @@ document.addEventListener("visibilitychange", () => {
 setInterval(() => {
   if (!document.hidden) refresh();
 }, 30000);
+const embeddedHome = $("home-data");
+if (embeddedHome && dashboardPath() === "/" && (!location.hash || location.hash === "#market") &&
+    !saved.market?.search && !saved.market?.page && (!saved.market?.sort || saved.market.sort === "name")) {
+  const data = JSON.parse(embeddedHome.textContent);
+  const version = embeddedHome.dataset.version;
+  activatePage({data, version, scope:"home",etag:'W/"'+version.slice(1,-1)+'/home"',
+    prepared:{cache:new Map(),orders:new Map(),forecasts:new WeakMap()}});
+  $("connection").textContent = "Connected";
+  $("connection").className = "online";
+}
 setup();
-refresh();
+if (!activePage) refresh();

@@ -361,8 +361,10 @@ function routeTimingResult(entry,item,route,c) {
 let warmVersion = 0;
 function warmCustomRoutes() {
   const version = ++warmVersion;
-  if (!report) return;
+  if (!report || isTableSlice(report)) return;
   const profiles = [saved.opportunities, saved.professions].filter(Boolean);
+  if (!profiles.some(p => ["listings","percentile"].includes(p.pricing) || saved.batchSize !== 1 ||
+      Object.values(p.calc || {}).some(c => c.mail || (validBatch(c.batch) && c.batch !== 1))) && report.simulation_defaults) return;
   function* work() {
     for (const p of profiles) {
       for (const item of report.items) for (const base of item.routes) {
