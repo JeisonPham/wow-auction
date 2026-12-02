@@ -9,6 +9,7 @@
     <script src="/calculations.js" defer></script>
     <script src="/shopping.js" defer></script>
     <script src="/history.js" defer></script>
+    <script src="/daily.js" defer></script>
     <script src="/supply-demand.js" defer></script>
     <script src="/item.js" defer></script>
     <script src="/route.js" defer></script>
@@ -59,6 +60,16 @@
         <div class="total-recipes"><dt><i aria-hidden="true"></i>Crafting recipes</dt><dd id="recipe-count">—</dd></div>
         <div class="total-checks"><dt><i aria-hidden="true"></i>Items checked in game</dt><dd id="coverage">—</dd></div>
       </dl>
+      <details id="daily-market" hidden>
+        <summary><span><strong>Daily market report</strong><span id="daily-teaser">Prices, supply and crafting margins</span></span><span class="report-toggle" aria-hidden="true"></span></summary>
+        <div class="daily-edition">
+          <div class="daily-controls">
+            <label>Report date (UTC)<select id="daily-date" disabled></select></label>
+            <label>Compare with<select id="daily-gap" disabled><option value="1">Previous day</option><option value="7">One week earlier</option><option value="21">Three weeks earlier</option></select></label>
+          </div>
+          <div id="daily-story" aria-live="polite">Waiting for the first daily report.</div>
+        </div>
+      </details>
       <div class="market-layout">
       <section id="workspace">
         <div class="directory-heading"><h2>Market prices</h2></div>

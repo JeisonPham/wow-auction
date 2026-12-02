@@ -50,6 +50,7 @@ impl Pages {
             .iter()
             .filter(|i| i["listed_units"].is_number())
             .count());
+        let daily = report.as_object_mut().unwrap().remove("daily_market");
         let mut meta_doc = report.clone();
         meta_doc.as_object_mut().unwrap().remove("items");
         meta_doc.as_object_mut().unwrap().remove("trial_results");
@@ -189,6 +190,9 @@ impl Pages {
         for (rank, item) in market_rows.iter_mut().enumerate() {
             item["market_rank"] = json!(rank);
         }
+        if let Some(daily) = daily {
+            report["daily_market"] = daily;
+        }
         let mut home = report.clone();
         home["delivery"] = json!("home");
         let first = &market_rows[..market_rows.len().min(40)];
@@ -197,6 +201,7 @@ impl Pages {
         report["delivery"] = json!("market");
         report["items"] = market_rows.into();
         let market = Body::encode(bytes(report));
+        report.as_object_mut().unwrap().remove("daily_market");
         report["delivery"] = json!("overview");
         report["items"] = overview.into();
         report["trial_results"] = summaries.into();

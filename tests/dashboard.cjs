@@ -169,6 +169,10 @@ w.fetch = async (url) => {
       ...(publishTrials ? {simulation_defaults:simDefaults,trial_results:trialResults} : {}),
       generated_at: at,
       prepared_at: preparedAt,
+      daily_market: [{date:historicDay,hours:8,items:12,routes:4,profitable:3,comparisons:{
+        21:{items:10,price_pct:-8,rising:1,falling:8,stock_items:4,stock_pct:25,routes:3,profitable:1,
+          prior_hours:3,prior_profitable:2,proceeds_change:-23,cost_change:7,largest_decline:{name:"Wand <Rare>",item:2000,recipe:"b",exit:"craft_auction",before:50,after:20}}}},
+        {date:historicDay-86400,hours:0,items:0,routes:0,profitable:0,comparisons:{}}],
       uploaded_at: at,
       desktop_port: 5800,
       catalog: { recipes: 2051, characters: 1, build: "fixture" },
@@ -224,7 +228,7 @@ w.Worker = class {
     this.thread.terminate();
   }
 };
-const dashboardScripts = ["web/calculations.js", "web/shopping.js", "web/history.js", "web/supply-demand.js", "web/item.js", "web/route.js", "web/craft-order.js", "web/warm.js", "web/app.js"]
+const dashboardScripts = ["web/calculations.js", "web/shopping.js", "web/history.js", "web/daily.js", "web/supply-demand.js", "web/item.js", "web/route.js", "web/craft-order.js", "web/warm.js", "web/app.js"]
     .map((file) => fs.readFileSync(file, "utf8"))
     .join("\n");
 w.sessionStorage.wam = JSON.stringify({optimizer:{budget:"0"}}); // Older versions used a market-wide cap.
@@ -256,6 +260,22 @@ async function runSimulation() {
   for(let i=0;i<200 && !d.querySelector("#body>tr");i++) await wait();
   assert.ok(d.body.classList.contains("market-view"));
   assert.equal(d.querySelector("h1").textContent,"The Auction House");
+  const daily = d.getElementById("daily-market");
+  daily.querySelector("summary").click();
+  const gap = d.getElementById("daily-gap");
+  gap.value = "21";
+  gap.dispatchEvent(new w.Event("change"));
+  assert.match(daily.textContent,/average profit per craft narrowed by 30c/);
+  assert.match(daily.textContent,/Net output value fell by 23c and reagent cost rose by 7c/);
+  assert.match(daily.textContent,/Wand <Rare>/);
+  assert.equal(daily.querySelector("rare"),null);
+  assert.equal(new URL(daily.querySelector(".daily-analysis a").href).searchParams.get("item"),"2000");
+  const edition = d.getElementById("daily-date");
+  edition.selectedIndex = 1;
+  edition.dispatchEvent(new w.Event("change"));
+  assert.match(daily.textContent,/no archived observations/i);
+  daily.querySelector("summary").click();
+
   assert.equal(d.querySelector("#catalog-size").textContent,"43");
   assert.equal(d.querySelector("#recipe-count").textContent,"2,051");
   assert.equal(d.querySelector("#coverage").textContent,"1");

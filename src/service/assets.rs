@@ -81,6 +81,7 @@ static ASSETS: LazyLock<HashMap<&'static str, Asset>> = LazyLock::new(|| {
             include_bytes!("../../web/craft-order.js"),
         ),
         ("/history.js", include_bytes!("../../web/history.js")),
+        ("/daily.js", include_bytes!("../../web/daily.js")),
         ("/item.js", include_bytes!("../../web/item.js")),
         (
             "/price-simulation.js",

@@ -218,6 +218,10 @@ class HostTests(unittest.TestCase):
         market = dashboard("market")
         overview = dashboard("overview")
         detail = dashboard("item/2000")
+        self.assertEqual(home["daily_market"], prepared["daily_market"])
+        self.assertEqual(len(market["daily_market"]), 7)
+        self.assertNotIn("daily_market", overview)
+        self.assertNotIn("daily_market", detail)
         code, html, html_headers = self.req("/", headers={"Accept-Encoding":"gzip"})
         self.assertEqual((code, html_headers["X-WoW-Version"]), (200, prepared_headers["X-WoW-Version"]))
         html = gzip.decompress(html).decode()
@@ -284,7 +288,7 @@ class HostTests(unittest.TestCase):
             self.req("/api/report", headers={"If-None-Match": headers["ETag"]})[0], 304
         )
         self.assertEqual(self.req("/api/report", method="HEAD")[:2], (200, b""))
-        cached = Path(self.temp.name) / "prepared-dashboard-v4-Forever-US-Normal-Alliance-6h.json.gz"
+        cached = Path(self.temp.name) / "prepared-dashboard-v5-Forever-US-Normal-Alliance-6h.json.gz"
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             if cached.exists() and json.loads(gzip.decompress(cached.read_bytes()))["upload_revision"] == bundle["revision"]:
@@ -316,6 +320,11 @@ class HostTests(unittest.TestCase):
             prices = {item: dict(total_buyout=unit*6,units=6,auctions=6,
                                  lots=[[1,unit,6]],observed_at=at) for item,unit in quotes.items()}
             captures.append(dict(captured_at=at,prices=prices,listed_units={ore:6,output:6}))
+        # One older scan supplies the daily edition's three-week comparison.
+        baseline = (hour//24 - 22)*86400 + 12*3600
+        old_prices = {item: dict(total_buyout=unit*6,units=6,auctions=6,lots=[[1,unit,6]],observed_at=baseline)
+                      for item,unit in [(ore,40),(output,200)]}
+        captures.insert(0,dict(captured_at=baseline,prices=old_prices,listed_units={ore:6,output:6}))
         bundle = dict(version=1,revision=1,region="Forever-US",market="Normal-Alliance",
                       snapshot=dict(items={output:dict(name="Test craft",binding="Unbound")},
                                     recipes=[dict(id="test-craft",name="Test craft",output=output,quantity=1,mats=[[ore,1]])]),
@@ -333,6 +342,12 @@ class HostTests(unittest.TestCase):
         else:
             self.fail("Updated forecast missing from dashboard")
         item = next(i for i in snapshot["items"] if i["id"]==output)
+        edition = snapshot["daily_market"][0]
+        self.assertEqual(edition["date"], (hour//24-1)*86400)
+        comparison = edition["comparisons"]["21"]
+        self.assertEqual((comparison["items"],comparison["routes"],comparison["prior_hours"]), (2,1,1))
+        self.assertEqual(comparison["cost_change"],25)
+        self.assertLess(comparison["proceeds_change"],0)
         forecast = item["sale_average"]
         self.assertEqual((forecast["pairs"],forecast["horizon_hours"]),(43,3))
         self.assertGreater(forecast["spread_pct"],0)

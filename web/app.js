@@ -148,6 +148,7 @@ function setup() {
   $("overview-budget").hidden = !!routePage || v === "market";
   const landing = !routePage && v === "market";
   document.body.classList.toggle("market-view", landing);
+  $("daily-market").hidden = !landing;
   const heading = document.querySelector("h1");
   if (landing) heading.innerHTML = "The Auction <em>House</em>";
   else heading.textContent = titles[v];
@@ -410,6 +411,7 @@ function render(preserveDraft = false) {
       $("broker-observed").textContent = info.join(" · ");
     }
     if (market && !routePage) {
+      renderDailyMarket(report);
       $("catalog-size").textContent = (report.total_items ?? items.length).toLocaleString();
       $("recipe-count").textContent = report.catalog?.recipes?.toLocaleString() ?? "—";
       $("coverage").textContent = (report.coverage_count ?? items.filter(i => i.listed_units != null).length).toLocaleString();
@@ -1791,3 +1793,10 @@ if (embeddedHome && dashboardPath() === "/" && (!location.hash || location.hash 
 }
 setup();
 if (!activePage) refresh();
+
+$("daily-date").onchange = () => {
+  const day = Number($("daily-date").value);
+  editionSelection = day === lastDailyReport?.daily_market?.[0]?.date ? null : day;
+  showDailyEdition();
+};
+$("daily-gap").onchange = showDailyEdition;

@@ -1,6 +1,7 @@
 //! Publish one immutable dashboard version. Navigation serves the previous completed version
 //! while the next one is prepared, including during a burst of market updates.
 use super::*;
+mod daily;
 mod pages;
 use super::assets::{accepts_gzip, matches_tag, Body};
 use flate2::read::GzDecoder;
@@ -19,7 +20,7 @@ pub(super) type Published = RwLock<Option<Arc<Snapshot>>>;
 // must not be served on restart while a replacement is being calculated.
 fn cache_file(c: &Config) -> String {
     format!(
-        "prepared-dashboard-v4-{}-{}-{}h.json.gz",
+        "prepared-dashboard-v5-{}-{}-{}h.json.gz",
         c.region, c.market, c.sale_horizon
     )
 }
@@ -102,6 +103,7 @@ pub(super) fn run(market: &markets::Market) {
     let (c, state, published) = (&market.config, &market.state, &market.published);
     let epoch = state.lock().unwrap().epoch;
     let mut previous = None;
+    let mut editions = daily::Cache::default();
     let mut trials = auction_calculations::prepared::TrialCache::default();
     loop {
         let captured = capture(c, &mut state.lock().unwrap(), previous);
@@ -111,6 +113,7 @@ pub(super) fn run(market: &markets::Market) {
                 mut report,
                 archive,
             })) => {
+                report["daily_market"] = editions.report(&report, &archive);
                 trials.update(&mut report);
                 auction_calculations::prepared::dashboard(&mut report, archive);
                 let full = Body::encode(serde_json::to_vec(&report).expect("dashboard JSON"));
