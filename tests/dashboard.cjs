@@ -887,9 +887,44 @@ async function runSimulation() {
   const link = d.querySelector('.material-card a[href^="/item?"]');
   const linkedItem = items.find(item => item.id === Number(new URL(link.href).searchParams.get("item")));
   linkedItem.supply_demand = {points:[[2,5,8],[5,20,3]],pairs:2,seconds:7200};
+  linkedItem.hours = [[historicDay,5,20,4], [historicDay+3600,5,24,null],
+    [historicDay+3*3600,null,0,0], [historicDay+5*3600,6,30,8]];
   link.click();
   assert.equal(w.location.pathname,"/item");
   assert.match(d.querySelector(".item-report").textContent,/Auction listings/);
+  const historyPanel = d.querySelector(".listing-history");
+  function chooseHistory(id,value) {
+    const control = d.getElementById("lh-" + id);
+    control.value = value;
+    control.dispatchEvent(new w.Event("change",{bubbles:true}));
+  }
+  const shown = () => historyPanel.querySelector("[data-value]").textContent;
+  assert.match(historyPanel.querySelector("[data-coverage]").textContent,/3 of 168 hours/);
+  assert.equal(shown(), "4 listings");
+  chooseHistory("range","1");
+  assert.ok(historyPanel.querySelector("figure").hidden);
+  chooseHistory("range","custom");
+  const historyDate = new Date(historicDay * 1000).toISOString().slice(0,10);
+  chooseHistory("from",historyDate);
+  chooseHistory("through",historyDate);
+  chooseHistory("interval","24");
+  assert.match(historyPanel.querySelector("[data-coverage]").textContent,/3 of 24 hours/);
+  chooseHistory("stat","max");
+  assert.equal(shown(), "8 listings");
+  chooseHistory("measure","units");
+  assert.equal(shown(), "30 units");
+  chooseHistory("measure","listings");
+  chooseHistory("interval","1");
+  const periodControl = d.getElementById("lh-inspect");
+  assert.equal(periodControl.max,"23");
+  assert.equal(d.getElementById("lh-stat").disabled,true);
+  assert.equal((historyPanel.querySelector("path").getAttribute("d").match(/M/g)||[]).length,3);
+  periodControl.value = 1;
+  periodControl.dispatchEvent(new w.Event("input",{bubbles:true}));
+  assert.equal(shown(),"No observation");
+  periodControl.value = 3;
+  periodControl.dispatchEvent(new w.Event("input",{bubbles:true}));
+  assert.match(periodControl.getAttribute("aria-valuetext"), /0 listings.*1 of 1 hour observed/);
   assert.equal(d.querySelectorAll(".sd-plot path[d]").length,2);
   const priceControl = d.querySelector(".sd-control input");
   assert.match(priceControl.getAttribute("aria-valuetext"), /2c.*5 units.*8 units\/hour/);

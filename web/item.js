@@ -127,6 +127,141 @@ function listingPanel(item) {
       '<p>'+(book.available === 0 ? "This scan found no listings." : "This scan recorded stock without individual stack prices.")+'</p>') + '</section>';
 }
 
+const listingPeriodDate = hour => new Date(hour * 3600000).toISOString().slice(0, 10);
+const listingPeriodLabel = new Intl.DateTimeFormat(undefined, {
+  timeZone:"UTC", month:"short", day:"numeric", hour:"2-digit", minute:"2-digit", hourCycle:"h23"
+});
+let inspectedListingPeriod;
+
+function listingHistoryPanel() {
+  return `<section class="route-panel listing-history" aria-labelledby="listing-history-title">
+    <h2 id="listing-history-title">Listings over time</h2>
+    <div class="listing-filters">
+      <label>Measure<select id="lh-measure"><option value="listings">Auction listings</option><option value="units">Listed units</option></select></label>
+      <label>Time range<select id="lh-range"><option value="1">Last 24 hours</option><option value="7" selected>Last 7 days</option><option value="14">Last 14 days</option><option value="28">Last 28 days</option><option value="custom">Custom dates</option></select></label>
+      <label>Interval<select id="lh-interval"><option value="1">Hourly</option><option value="6" selected>6 hours</option><option value="24">Daily</option><option value="168">Weekly</option></select></label>
+      <label>Show<select id="lh-stat"><option value="median">Median</option><option value="min">Minimum</option><option value="max">Maximum</option></select></label>
+      <label hidden>From (UTC)<input id="lh-from" type="date"></label><label hidden>Through (UTC)<input id="lh-through" type="date"></label>
+    </div>
+    <p class="hint" data-coverage></p>
+    <figure class="listing-figure">
+      <figcaption><strong data-value></strong><span data-period-label></span></figcaption>
+      <div class="sd-grid"><div class="sd-y" aria-hidden="true"><span></span><span></span><span>0</span></div>
+        <div class="listing-plot"><svg viewBox="0 0 1000 160" preserveAspectRatio="none" role="img">
+          <path></path></svg><i class="sd-guide"></i><i class="sd-dot"></i></div>
+        <div class="sd-x" aria-hidden="true"><span></span><span></span><span></span></div></div>
+      <label class="listing-inspect">Inspect period (UTC)<input id="lh-inspect" type="range" min="0" step="1"></label>
+    </figure></section>`;
+}
+
+function bindListingHistory(page, item) {
+  const panel = page.querySelector(".listing-history");
+  const measure = $("lh-measure"), range = $("lh-range"), interval = $("lh-interval"), stat = $("lh-stat");
+  const from = $("lh-from"), through = $("lh-through"), slider = $("lh-inspect");
+  const plot = panel.querySelector(".listing-plot"), figure = panel.querySelector("figure");
+  const last = Math.floor((report.prepared_at ?? report.generated_at) / 3600);
+  const earliest = last - 28 * 24 + 1;
+  const key = [report.region, report.market, item.id].join("/");
+  const settings = saved.listingHistory ?? {};
+  for (const select of [measure, range, interval, stat]) {
+    if ([...select.options].some(o => o.value === settings[select.id])) select.value = settings[select.id];
+  }
+  const firstDate = listingPeriodDate(earliest), lastDate = listingPeriodDate(last);
+  const boundedDate = (value, fallback) => value >= firstDate && value <= lastDate ? value : fallback;
+  through.value = boundedDate(settings.through, lastDate);
+  from.value = boundedDate(settings.from, listingPeriodDate(last - 7 * 24 + 1));
+  if (from.value > through.value) from.value = through.value;
+  from.min = firstDate;
+  through.max = lastDate;
+  const coverage = panel.querySelector("[data-coverage]");
+  const guide = plot.querySelector(".sd-guide"), dot = plot.querySelector(".sd-dot");
+  let bins, start, end, peak;
+  const midpoint = bin => bin.start + bin.hours / 2;
+  const position = hour => (hour - start) / (end - start);
+  const dateLabel = hour => listingPeriodLabel.format(hour * 3600000);
+  const unitLabel = value => measure.value === "units" ? (value === 1 ? "unit" : "units") : (value === 1 ? "listing" : "listings");
+
+  function inspect(index, remember) {
+    const bin = bins[index], value = bin[stat.value];
+    if (remember) inspectedListingPeriod = {key, hour:midpoint(bin)};
+    const label = value == null ? "No observation" : observedNumber(value) + " " + unitLabel(value);
+    const period = dateLabel(bin.start) + (bin.hours === 1 ? "" : " – " + dateLabel(bin.start + bin.hours - 1)) + " UTC";
+    const detail = period + " · " + bin.count + " of " + bin.hours + (bin.hours === 1 ? " hour observed" : " hours observed");
+    panel.querySelector("[data-value]").textContent = label;
+    panel.querySelector("[data-period-label]").textContent = detail;
+    slider.value = index;
+    slider.setAttribute("aria-valuetext", label + ", " + detail);
+    guide.style.left = dot.style.left = (100 * position(midpoint(bin))) + "%";
+    dot.hidden = value == null;
+    if (value != null) dot.style.top = (100 * (1 - value / peak)) + "%";
+  }
+
+  function draw() {
+    const custom = range.value === "custom";
+    from.parentElement.hidden = through.parentElement.hidden = !custom;
+    from.max = through.value;
+    through.min = from.value;
+    stat.disabled = interval.value === "1";
+    start = custom ? Math.max(earliest, from.valueAsNumber / 3600000) : last + 1 - Number(range.value) * 24;
+    end = custom ? Math.min(last + 1, through.valueAsNumber / 3600000 + 24) : last + 1;
+    const units = measure.value === "units";
+    const samples = (item.hours || []).map(([t, , stock, count]) => [t, units ? stock : (count ?? (stock === 0 ? 0 : null))]);
+    bins = AuctionMath.call("listingHistory", samples, report.covered_hours || [], start, end - 1, Number(interval.value));
+    const count = bins.reduce((total, bin) => total + bin.count, 0);
+    const metric = measure.selectedOptions[0].textContent;
+    figure.hidden = !count;
+    coverage.textContent = count ? count + " of " + (end - start) + " hours observed · Gaps mark missing observations." :
+      "No " + (units ? "listed-unit" : "auction-count") + " observations in this period. " +
+      (units ? "Try a wider time range." : "Try Listed units or a wider time range.");
+    if (!count) return;
+
+    peak = Math.max(1, Math.ceil(Math.max(...bins.map(b => b[stat.value] ?? 0))));
+    const ticks = panel.querySelectorAll(".sd-y span");
+    ticks[0].textContent = observedNumber(peak);
+    ticks[1].textContent = observedNumber(peak / 2);
+    const labels = panel.querySelectorAll(".sd-x span");
+    labels[0].textContent = dateLabel(start);
+    labels[1].textContent = dateLabel(Math.floor((start + end) / 2));
+    labels[1].hidden = end - start < 3;
+    labels[2].textContent = dateLabel(end);
+    const svg = plot.querySelector("svg");
+    svg.setAttribute("aria-label", metric + " over time in UTC, " + interval.selectedOptions[0].textContent);
+    let path = "", previousKnown = false;
+    for (const bin of bins) {
+      const value = bin[stat.value];
+      if (value != null) {
+        const x = (1000 * position(midpoint(bin))).toFixed(2), y = (160 * (1 - value / peak)).toFixed(2);
+        // A round-capped zero-length segment keeps an isolated observation visible.
+        path += (previousKnown ? "L" : "M") + x + " " + y + (previousKnown ? "" : "h0");
+      }
+      previousKnown = value != null;
+    }
+    svg.querySelector("path").setAttribute("d", path);
+    slider.max = bins.length - 1;
+    const pinned = inspectedListingPeriod?.key === key ? inspectedListingPeriod.hour : null;
+    const match = pinned == null ? -1 : bins.findIndex(b => pinned >= b.start && pinned < b.start + b.hours);
+    inspect(match >= 0 ? match : bins.findLastIndex(b => b.count), false);
+  }
+  panel.querySelector(".listing-filters").onchange = () => {
+    if (!from.value) from.value = firstDate;
+    if (!through.value) through.value = lastDate;
+    if (range.value === "custom" && (!from.reportValidity() || !through.reportValidity())) return;
+    saved.listingHistory = {from:from.value, through:through.value};
+    for (const select of [measure, range, interval, stat]) saved.listingHistory[select.id] = select.value;
+    save();
+    draw();
+  };
+  slider.oninput = () => inspect(slider.valueAsNumber, true);
+  plot.onpointermove = plot.onpointerdown = event => {
+    const rect = plot.getBoundingClientRect();
+    if (!rect.width) return;
+    const hour = start + (end - start) * (event.clientX - rect.left) / rect.width;
+    const index = bins.findIndex(b => hour < b.start + b.hours);
+    inspect(index < 0 ? bins.length - 1 : index, true);
+  };
+  draw();
+}
+
 function renderItemPage() {
   const item = listingBook.get(routePage.item);
   const page = $("routePage");
@@ -140,6 +275,7 @@ function renderItemPage() {
   const fact = (label,value) => '<div><dt>'+label+'</dt><dd>'+value+'</dd></div>';
   const book = item.listing_snapshot, detail = item.listing_detail;
   const inspectingAsk = document.activeElement?.matches(".sd-control input");
+  const listingFocus = document.activeElement?.closest(".listing-history") && document.activeElement.id;
   let trend = "";
   if (item.charts?.daily) {
     const key = "item-detail/" + item.id;
@@ -152,7 +288,9 @@ function renderItemPage() {
     fact("Unit-weighted mean ask",money(detail?.mean))+fact("Auction listings",observedNumber(detail?.count))+fact("Listed units",observedNumber(book?.available))+'</dl>'+
     '<p class="hint">'+esc(priceObservation(item))+(item.estimate_at ? ' · '+esc(timestamp(item.estimate_at)) : '')+'</p>'+
     (item.vendor_buy != null || item.vendor_sell != null ? '<p>Vendor purchase · '+money(item.vendor_buy)+' &nbsp; Vendor payout · '+money(item.vendor_sell)+'</p>' : '') +
-    marketSimulationButton(item,0)+saleForecastPanel(item)+itemRoutesPanel(item)+supplyDemandPanel(item)+listingPanel(item)+weekCalendar(item)+trend+'</div>';
+    marketSimulationButton(item,0)+listingHistoryPanel()+saleForecastPanel(item)+itemRoutesPanel(item)+supplyDemandPanel(item)+listingPanel(item)+weekCalendar(item)+trend+'</div>';
+  bindListingHistory(page,item);
   bindSupplyDemand(page,item);
+  if (listingFocus) $(listingFocus)?.focus({preventScroll:true});
   if (inspectingAsk) page.querySelector(".sd-control input")?.focus({preventScroll:true});
 }

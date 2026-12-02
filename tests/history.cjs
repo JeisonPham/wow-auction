@@ -33,6 +33,20 @@ assert.equal(optimal.sell.winners[0].days, 4);
 // The public item history keeps the market average for buying and a separate competitive sale quote.
 const shardHours = [[0,6900,3,2,0,3800],[3600,6900,3,2,null,null],[7200,6900,1,1,null]];
 const shardQuotes = require("./wasm.cjs").engine.call("archiveSeries",shardHours,[],1,null,[]);
+const listingSeries = (samples, coverage, start, end, step) =>
+  structuredClone(require("./wasm.cjs").engine.call("listingHistory", samples.map(([h,n]) => [h*3600,n]),
+    coverage.map(h => h*3600), start, end, step));
+// Full-scan omissions are zero. Explicit unit-only and price-only observations
+// keep their unknown auction count even when another scan covered that hour.
+assert.deepEqual(listingSeries([[2,99],[3,7],[4,null],[7,6],[8,2],[10,99]], [3,4,5], 3,9,6), [
+  {start:3,hours:3,count:2,min:0,median:3.5,max:7},
+  {start:6,hours:4,count:2,min:2,median:4,max:6}
+]);
+// Sunday to Monday crosses a weekly boundary, even in a two-hour custom window.
+assert.deepEqual(listingSeries([], [96], 95,96,168), [
+  {start:95,hours:1,count:0,min:null,median:null,max:null},
+  {start:96,hours:1,count:1,min:0,median:0,max:0}
+]);
 const shardProfile = profile({kind:"disenchant",inputs:[{id:2,quantity:1}],outputs:[{id:2,quantity:1}]},
   {items:{2:shardQuotes}});
 assert.deepEqual(Array.from(shardProfile.sell.sampled, bin => [bin.hour,bin.value]), [[0,3068],[2,5571]]);

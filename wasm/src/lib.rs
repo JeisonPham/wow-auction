@@ -63,6 +63,7 @@ fn dispatch(command: &V) -> Result<V> {
         "summary" => market::summary(&a[0], &a[1], &a[2]),
         "bestHour" => history::best(&history::samples(&a[0]), a[1] == true),
         "chartScale" => history::chart_scale(&a[0]),
+        "listingHistory" => history::listing_history(a),
         "daily" => history::daily(a),
         "profile" => history::profile(a),
         "training" => market::training(&a[0]),

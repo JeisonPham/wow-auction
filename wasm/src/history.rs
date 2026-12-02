@@ -11,6 +11,50 @@ pub(crate) fn median(values: &mut [f64]) -> f64 {
     values.sort_unstable_by(f64::total_cmp);
     (values[(values.len() - 1) / 2] + values[values.len() / 2]) / 2.
 }
+
+// Hours are UTC epoch hours. Input observations carry the chosen stock measure
+// and override a market-wide scan, including when a legacy listing count is unknown.
+pub fn listing_history(args: &V) -> V {
+    let (first, last, step) = (uint(&args[2]), uint(&args[3]), uint(&args[4]));
+    if last < first || last - first >= 28 * 24 || !matches!(step, 1 | 6 | 24 | 168) {
+        return json!([]);
+    }
+    let mut hours = vec![None; (last - first + 1) as usize];
+    let index = |timestamp: &V| {
+        (timestamp.as_u64()? / 3600)
+            .checked_sub(first)?
+            .try_into()
+            .ok()
+    };
+    for t in rows(&args[1]) {
+        if let Some(value) = index(t).and_then(|i: usize| hours.get_mut(i)) {
+            *value = Some(0.);
+        }
+    }
+    for row in rows(&args[0]) {
+        if let Some(value) = index(&row[0]).and_then(|i: usize| hours.get_mut(i)) {
+            *value = row[1].as_f64();
+        }
+    }
+    let mut bins = Vec::new();
+    let mut offset = 0;
+    while offset < hours.len() {
+        let start = first + offset as u64;
+        // 1970-01-01 was a Thursday; weekly bins start on Mondays.
+        let phase = (start % step + if step == 168 { 72 } else { 0 }) % step;
+        let span = (step - phase).min((hours.len() - offset) as u64) as usize;
+        let mut values: Vec<_> = hours[offset..offset + span]
+            .iter()
+            .flatten()
+            .copied()
+            .collect();
+        let typical = (!values.is_empty()).then(|| median(&mut values));
+        bins.push(json!({"start":start, "hours":span, "count":values.len(),
+            "min":values.first(), "median":typical, "max":values.last()}));
+        offset += span;
+    }
+    V::Array(bins)
+}
 pub fn best(samples: &[(u64, f64)], highest: bool) -> V {
     let mut bins: [Vec<f64>; 24] = Default::default();
     for &(t, value) in samples {
