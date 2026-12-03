@@ -10,6 +10,15 @@ mod simulation;
 mod stacks;
 mod supply_demand;
 
+/// Dashboard calendar convention: fixed Pacific Standard Time, including in summer.
+pub const PST_OFFSET_HOURS: i64 = -8;
+pub fn pst_day(seconds: u64) -> i64 {
+    ((seconds / 3600) as i64 + PST_OFFSET_HOURS).div_euclid(24)
+}
+pub fn pst_midnight(day: i64) -> i64 {
+    (day * 24 - PST_OFFSET_HOURS) * 3600
+}
+
 type Result<T> = std::result::Result<T, String>;
 const MAX: f64 = 9_007_199_254_740_991.0;
 fn num(v: &V) -> f64 {

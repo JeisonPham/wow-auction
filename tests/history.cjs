@@ -25,9 +25,9 @@ const archived = { items: { 1: rows(2, 9), 2: rows(10, 30), 3: [] } };
 const profile = (r = route, h = archived) =>
   timingProfile({ id: 2 }, r, 1, h, book);
 const optimal = profile();
-assert.equal(optimal.buy.winners[0].hour, 8);
+assert.equal(optimal.buy.winners[0].hour, 0);
 assert.equal(optimal.buy.value, 10);
-assert.equal(optimal.sell.winners[0].hour, 18);
+assert.equal(optimal.sell.winners[0].hour, 10);
 assert.equal(optimal.sell.value, 48);
 assert.equal(optimal.sell.winners[0].days, 4);
 // The public item history keeps the market average for buying and a separate competitive sale quote.
@@ -38,18 +38,18 @@ const listingSeries = (samples, coverage, start, end, step) =>
     coverage.map(h => h*3600), start, end, step));
 // Full-scan omissions are zero. Explicit unit-only and price-only observations
 // keep their unknown auction count even when another scan covered that hour.
-assert.deepEqual(listingSeries([[2,99],[3,7],[4,null],[7,6],[8,2],[10,99]], [3,4,5], 3,9,6), [
-  {start:3,hours:3,count:2,min:0,median:3.5,max:7},
-  {start:6,hours:4,count:2,min:2,median:4,max:6}
+assert.deepEqual(listingSeries([[10,99],[11,7],[12,null],[15,6],[16,2],[18,99]], [11,12,13], 11,17,6), [
+  {start:11,hours:3,count:2,min:0,median:3.5,max:7},
+  {start:14,hours:4,count:2,min:2,median:4,max:6}
 ]);
 // Sunday to Monday crosses a weekly boundary, even in a two-hour custom window.
-assert.deepEqual(listingSeries([], [96], 95,96,168), [
-  {start:95,hours:1,count:0,min:null,median:null,max:null},
-  {start:96,hours:1,count:1,min:0,median:0,max:0}
+assert.deepEqual(listingSeries([], [104], 103,104,168), [
+  {start:103,hours:1,count:0,min:null,median:null,max:null},
+  {start:104,hours:1,count:1,min:0,median:0,max:0}
 ]);
 const shardProfile = profile({kind:"disenchant",inputs:[{id:2,quantity:1}],outputs:[{id:2,quantity:1}]},
   {items:{2:shardQuotes}});
-assert.deepEqual(Array.from(shardProfile.sell.sampled, bin => [bin.hour,bin.value]), [[0,3068],[2,5571]]);
+assert.deepEqual(Array.from(shardProfile.sell.sampled, bin => [bin.hour,bin.value]), [[16,3068],[18,5571]]);
 assert.deepEqual(Array.from(shardProfile.buy.sampled, bin => bin.value), [6900,6900,6900]);
 const de = profile({
   ...route,
@@ -92,43 +92,22 @@ assert.match(early, /style="height:0%"/);
 assert.doesNotMatch(early, /data-best/);
 assert.doesNotMatch(chartFor(bestHour([], false), {state:"fixed", value:null}), /hour-plot/);
 assert.equal((chartFor({state:"fixed", value:0}, {state:"fixed", value:100}).match(/class="vendor-rule/g) || []).length, 2);
-// Exercise the browser's local calendar together with the compiled aggregation model.
+// Spring and fall clock changes elsewhere do not move a fixed PST day.
 const engine = require("./wasm.cjs").engine;
-const hourAt = iso => Date.parse(iso) / 3600000;
-const report = {prepared_at:Date.parse("2026-11-01T18:00Z")/1000};
-const local = vm.runInNewContext(fs.readFileSync("web/item.js", "utf8") +
-  ";({listingDateBoundary, listingRangeStart, listingPeriodDate, listingOffsets, itemCalendarHistory})", {AuctionMath:engine, report});
-const binsFor = (start, end, interval) => Array.from(engine.call("listingHistory", [], [], start, end-1, interval,
-  local.listingOffsets(start,end)), bin => bin.hours);
-const originalZone = process.env.TZ;
-try {
-  process.env.TZ = "America/Los_Angeles";
-  for (const [date, length, firstGroup] of [["2026-03-08",23,5], ["2026-11-01",25,7]]) {
-    const start = local.listingDateBoundary(date), end = local.listingDateBoundary(date,1);
-    assert.equal(end-start,length);
-    assert.equal(local.listingPeriodDate(start),date);
-    assert.notEqual(local.listingPeriodDate(start-1),date);
-    assert.deepEqual(binsFor(start,end,6),[firstGroup,6,6,6]);
-    assert.deepEqual(binsFor(start,end,24),[length]);
-    assert.deepEqual(binsFor(start,end,1),Array(length).fill(1));
-    assert.equal(end - local.listingRangeStart(end, 1),24);
-    assert.equal(end - local.listingRangeStart(end, 7),6*24+length);
-  }
-  const firstFold = hourAt("2026-11-01T08:00Z")*3600;
-  report.covered_hours = [firstFold, firstFold+3600];
-  const item = {hours:[[firstFold-7200,100,3,1],[firstFold+3600,200,6,3]], charts:{daily:{}}};
-  const history = local.itemCalendarHistory(item,process.env.TZ);
-  assert.deepEqual(Array.from(history.calendar[6*24+1]),[200,3,1.5,1,2,2]);
-  assert.deepEqual(Array.from(history.daily.sampled,b => [b.hour,b.value]),[[26,100],[27,200]]);
-  process.env.TZ = "Asia/Kathmandu";
-  const monday = local.listingDateBoundary("2026-11-02");
-  assert.equal(monday,hourAt("2026-11-01T19:00Z"));
-  assert.equal(local.listingPeriodDate(monday-1),"2026-11-01");
-  assert.deepEqual(binsFor(monday-1,monday+7,6),[1,6,1]);
-  assert.deepEqual(binsFor(monday-1,monday+7,168),[1,7]);
-} finally {
-  if (originalZone === undefined) delete process.env.TZ;
-  else process.env.TZ = originalZone;
+const pacific = vm.runInNewContext(fs.readFileSync("web/history.js", "utf8") + fs.readFileSync("web/item.js", "utf8") +
+  ";({listingDateBoundary, listingPeriodDate})");
+for (const date of ["2026-03-08", "2026-07-15", "2026-11-01"]) {
+  const start = Date.parse(date + "T08:00:00Z") / 3600000;
+  assert.equal(pacific.listingDateBoundary(date), start);
+  assert.equal(pacific.listingDateBoundary(date, 1), start + 24);
+  assert.equal(pacific.listingPeriodDate(start), date);
+  assert.notEqual(pacific.listingPeriodDate(start - 1), date);
+  const bins = listingSeries([], [], start - 1, start + 23, 6);
+  assert.deepEqual(bins.map(bin => bin.hours), [1,6,6,6,6]);
+  const midnight = start*3600;
+  const prices = engine.call("daily", [[midnight-3600,100],[midnight,200]], midnight*1000);
+  assert.equal(prices.dates.at(-1), midnight*1000);
+  assert.deepEqual(Array.from(prices.sampled, b => [b.hour,b.value]), [[26,100],[27,200]]);
 }
 console.log(
   "Hourly route costs, auction and disenchant proceeds, vendor prices, ties and sparse history passed.",

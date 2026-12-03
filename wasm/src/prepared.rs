@@ -45,7 +45,7 @@ pub fn series(data: &V, coverage: &V, need: u64, floor: Option<u64>, books: &V) 
 }
 
 fn week_slot(t: u64) -> usize {
-    (((t / 86400 + 3) % 7) * 24 + (t / 3600) % 24) as usize
+    (((t / 3600) as i64 + PST_OFFSET_HOURS + 3 * 24).rem_euclid(168)) as usize
 }
 
 pub(super) fn calendar(data: &V, coverage: &V) -> V {

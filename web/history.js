@@ -1,4 +1,8 @@
 // Each hourly sample is [UTC hour start, observed unit price, budget for the requested quantity].
+// The reversed sign is the IANA convention for fixed-offset Etc/GMT zones.
+const pstZone = "Etc/GMT+8";
+const pstOffsetHours = -8;
+const pstDateKey = ms => new Date(ms + pstOffsetHours * 3600000).toISOString().slice(0, 10);
 const timingCache = new Map();
 function bestHour(samples, highest) {
   return AuctionMath.call("bestHour", samples, highest);
@@ -34,7 +38,7 @@ function timingText(label, result, basis = "per batch") {
   const when =
     result.winners.length === result.compared
       ? "Same median at all compared hours"
-      : result.winners.map((bin) => hourText(bin.hour)).join(", ") + " UTC";
+      : result.winners.map((bin) => hourText(bin.hour)).join(", ") + " PST";
   const { minDays, maxDays } = result;
   const days = minDays === maxDays ? minDays : minDays + "–" + maxDays;
   return (
@@ -55,14 +59,14 @@ function timingText(label, result, basis = "per batch") {
 
 const clockHour = (hour) => String(hour).padStart(2, "0") + ":00";
 
-function dailyPriceChart(samples, url, key, prepared, zone = "UTC") {
+function dailyPriceChart(samples, url, key, prepared) {
   const profile = prepared ?? AuctionMath.call("daily", samples, Date.now());
-  const dates = profile.dates.map(t => new Date(t).toISOString().slice(0, 10));
+  const dates = profile.dates.map(pstDateKey);
   const sampled = profile.sampled;
-  return hourlyChart([["Unit price", { sampled }]], url, key, null, dates, zone);
+  return hourlyChart([["Unit price", { sampled }]], url, key, null, dates);
 }
 
-function hourlyChart(columns, url, key, highPrice, dates, zone = "UTC") {
+function hourlyChart(columns, url, key, highPrice, dates) {
   const entry = timingCache.get(url);
   const series = columns.map(([label, side]) => ({
     label,
@@ -98,7 +102,7 @@ function hourlyChart(columns, url, key, highPrice, dates, zone = "UTC") {
       maximumSignificantDigits: 3,
       notation: n >= 1000 ? "compact" : "standard",
     }) + unit;
-  const periodLabel = (n) => (dates ? dates[n] : clockHour(n)) + " " + zone;
+  const periodLabel = (n) => (dates ? dates[n] : clockHour(n)) + " PST";
   const hours = Array.from({ length: dates?.length || 24 }, (_, hour) => hour);
   const selected =
     entry.hours?.get(key) ??
@@ -176,13 +180,13 @@ function hourlyChart(columns, url, key, highPrice, dates, zone = "UTC") {
     ...series.map((s) => s.label + " " + point(s, selected).detail),
   ].join(", ");
   return `<figure class="hourly-chart" style="--chart-periods:${hours.length}" data-chart-key="${esc(key)}" data-chart-url="${esc(url)}">
-    <figcaption><strong>${title}</strong><span>${bestKey}${dates ? "Daily medians · " + esc(zone) : "28-day medians"}</span></figcaption>
+    <figcaption><strong>${title}</strong><span>${bestKey}${dates ? "Daily medians · PST" : "28-day medians"}</span></figcaption>
     <div class="hour-graph">
       <div class="hour-y" aria-hidden="true"><span>${tick(top)}</span><span>${tick(middle)}</span><span>0</span></div>
       <div class="hour-plot" aria-hidden="true">${bands}${rules}</div>
       <div class="hour-x" aria-hidden="true">${ticks}</div>
       <input class="hour-slider" type="range" min="0" max="${hours.length - 1}" step="1" value="${selected}"
-        aria-label="Inspect ${dates ? "day" : "hour"} in ${esc(zone)}" aria-valuetext="${esc(description)}">
+        aria-label="Inspect ${dates ? "day" : "hour"} in PST" aria-valuetext="${esc(description)}">
     </div>
     <div class="hour-readout"><b data-hour-label>${esc(label)}</b>${metrics}</div>
   </figure>`;
@@ -259,7 +263,7 @@ function hourlyTable(columns) {
       );
     });
   return (
-    "<details><summary>Hourly medians and sampled days</summary><table><thead><tr><th>Hour (UTC)</th>" +
+    "<details><summary>Hourly medians and sampled days</summary><table><thead><tr><th>Hour (PST)</th>" +
     head +
     "</tr></thead><tbody>" +
     rows.join("") +
@@ -291,7 +295,7 @@ function timingPanel(item, route, c, url) {
       "</p>" +
       margin +
       hourlyTable(columns) +
-      '<p class="hint">Last 28 days, UTC. Each compared hour needs 3 sampled days. Sale proceeds use the lowest unit buyout from detailed scans or the recorded feed quote, expected yields, auction cut and sale reserve. ' +
+      '<p class="hint">Last 28 days, PST. Each compared hour needs 3 sampled days. Sale proceeds use the lowest unit buyout from detailed scans or the recorded feed quote, expected yields, auction cut and sale reserve. ' +
       (route.percentileMode
         ? "Reagent budgets use the selected quantity percentile."
         : "Reagent budgets use historical unit prices.") +
@@ -341,7 +345,7 @@ function marketHistory(item) {
       esc(timingText("Highest unit price", high, "per unit")) +
       "</p>" +
       hourlyTable(columns) +
-      '<p class="hint">Last 28 days, UTC. Each compared hour needs 3 sampled days.</p>';
+      '<p class="hint">Last 28 days, PST. Each compared hour needs 3 sampled days.</p>';
   } else {
     content = "<p>No hourly prices recorded yet.</p>";
   }

@@ -169,11 +169,11 @@ w.fetch = async (url) => {
       ...(publishTrials ? {simulation_defaults:simDefaults,trial_results:trialResults} : {}),
       generated_at: at,
       prepared_at: preparedAt,
-      daily_market: [{date:historicDay,hours:8,items:12,routes:4,profitable:3,comparisons:{
+      daily_market: [{date:historicDay+8*3600,hours:8,items:12,routes:4,profitable:3,comparisons:{
         21:{items:10,price_pct:-8,rising:1,falling:8,stock_items:4,stock_pct:25,routes:3,profitable:1,
           prior_hours:3,prior_profitable:2,proceeds_change:-23,cost_change:7,largest_decline:{name:"Wand <Rare>",item:2000,recipe:"b",exit:"craft_auction",before:50,after:20}}}},
-        {date:historicDay-86400,hours:0,items:0,routes:0,profitable:0,comparisons:{}}],
-      uploaded_at: at,
+        {date:historicDay+8*3600-86400,hours:0,items:0,routes:0,profitable:0,comparisons:{}}],
+      uploaded_at: Date.parse("2026-07-15T07:45:00Z") / 1000,
       desktop_port: 5800,
       catalog: { recipes: 2051, characters: 1, build: "fixture" },
       region: "Forever-US",
@@ -425,7 +425,10 @@ async function runSimulation() {
   assert.match(panel.textContent, /2,051 recipes checked/);
   assert.match(panel.textContent, /Level an alt with Engineering/);
   assert.equal(new URL(d.querySelector("#tsm-desktop").href).port, "5800");
-  assert.match(d.querySelector("#client-upload").textContent, /Last upload/);
+  const lateEvening = new Intl.DateTimeFormat(undefined, {
+    timeZone:"UTC", dateStyle:"short", timeStyle:"medium",
+  }).format(Date.parse("2026-07-14T23:45:00Z"));
+  assert.equal(d.querySelector("#client-upload").textContent, "Last upload " + lateEvening + " PST");
   filter("level", "19");
   assert.equal(d.querySelectorAll(".rowname").length, 0);
   filter("level", "20");
@@ -778,7 +781,7 @@ async function runSimulation() {
   await wait();
   const firstHits = historyHits;
   assert.equal(firstHits,0);
-  assert.match(d.querySelector(".route").textContent, /08:00 UTC · 9c median per batch/);
+  assert.match(d.querySelector(".route").textContent, /00:00 PST · 9c median per batch/);
   assert.match(d.querySelector(".route").textContent, /Sell · Any hour · 1s 0c at vendor prices/);
   assert.match(d.querySelector(".route").textContent, /Hourly medians and sampled days/);
   const chart = () => d.querySelector(".hourly-chart");
@@ -786,27 +789,27 @@ async function runSimulation() {
   const bar = hour => chart().querySelector('[data-hour="' + hour + '"]');
   const readout = () => chart().querySelector(".hour-readout").textContent;
   assert.equal(chart().querySelectorAll("[data-hour]").length, 24);
-  assert.equal(slider().value, "8");
+  assert.equal(slider().value, "0");
   assert.equal(chart().querySelectorAll(".vendor-rule").length, 1);
-  assert.ok(bar(8).querySelector("[data-best]"));
-  bar(18).firstElementChild.dispatchEvent(new w.MouseEvent("pointerover", {bubbles:true}));
-  assert.equal(slider().value, "18");
-  assert.match(readout(), /18:00 UTC.*Batch cost 24c · 3 sampled days.*Sale proceeds 1s 0c · fixed vendor price/);
-  bar(13).click();
-  assert.equal(slider().value, "13");
-  assert.match(readout(), /13:00 UTC.*No sample/);
-  assert.equal(bar(13).firstElementChild.style.visibility, "hidden");
+  assert.ok(bar(0).querySelector("[data-best]"));
+  bar(10).firstElementChild.dispatchEvent(new w.MouseEvent("pointerover", {bubbles:true}));
+  assert.equal(slider().value, "10");
+  assert.match(readout(), /10:00 PST.*Batch cost 24c · 3 sampled days.*Sale proceeds 1s 0c · fixed vendor price/);
+  bar(5).click();
+  assert.equal(slider().value, "5");
+  assert.match(readout(), /05:00 PST.*No sample/);
+  assert.equal(bar(5).firstElementChild.style.visibility, "hidden");
   slider().focus();
-  slider().value = "8";
+  slider().value = "0";
   slider().dispatchEvent(new w.Event("input", {bubbles: true}));
-  assert.match(slider().getAttribute("aria-valuetext"), /08:00 UTC.*9c.*lowest batch cost/);
+  assert.match(slider().getAttribute("aria-valuetext"), /00:00 PST.*9c.*lowest batch cost/);
   d.querySelector("#refresh").click();
   await wait();
   assert.equal(slider(), d.activeElement);
   assert.equal(historyHits, firstHits);
-  bar(18).click();
+  bar(10).click();
   await wait();
-  assert.equal(slider().value, "18");
+  assert.equal(slider().value, "10");
   assert.equal(historyHits, firstHits);
   d.querySelector("[data-sim-craft]").click();
   assert.match(d.querySelector("#sim-inputs").textContent, /P30 · Blizzard/);
@@ -826,12 +829,12 @@ async function runSimulation() {
   filter("search", "1001");
   d.querySelector(".rowname").click();
   await wait();
-  assert.match(d.querySelector(".detail").textContent, /Lowest unit price · 08:00 UTC · 3c median per unit/);
-  assert.match(d.querySelector(".detail").textContent, /Highest unit price · 18:00 UTC · 8c median per unit/);
+  assert.match(d.querySelector(".detail").textContent, /Lowest unit price · 00:00 PST · 3c median per unit/);
+  assert.match(d.querySelector(".detail").textContent, /Highest unit price · 10:00 PST · 8c median per unit/);
   assert.equal(chart().querySelectorAll("[data-metric]").length, 1);
   assert.equal(chart().querySelectorAll("[data-best]").length, 2);
-  bar(18).click();
-  assert.match(readout(), /18:00 UTC.*Unit price 8c · 3 sampled days · highest unit price/);
+  bar(10).click();
+  assert.match(readout(), /10:00 PST.*Unit price 8c · 3 sampled days · highest unit price/);
   assert.equal(chart().querySelector(".vendor-rule"), null);
   for (const query of [
     "exit=craft_auction&path=direct&recipe=b",
@@ -887,11 +890,9 @@ async function runSimulation() {
   const link = d.querySelector('.material-card a[href^="/item?"]');
   const linkedItem = items.find(item => item.id === Number(new URL(link.href).searchParams.get("item")));
   linkedItem.supply_demand = {points:[[2,5,8],[5,20,3]],pairs:2,seconds:7200};
-  const localDate = new Date(historicDay * 1000);
-  localDate.setHours(0,0,0,0);
-  const firstLocalScan = Math.ceil(localDate.getTime() / 3600000) * 3600;
-  linkedItem.hours = [[firstLocalScan,5,20,4], [firstLocalScan+3600,5,24,null],
-    [firstLocalScan+3*3600,null,0,0], [firstLocalScan+5*3600,6,30,8]];
+  const firstPstScan = historicDay + 8*3600;
+  linkedItem.hours = [[firstPstScan,5,20,4], [firstPstScan+3600,5,24,null],
+    [firstPstScan+3*3600,null,0,0], [firstPstScan+5*3600,6,30,8]];
   link.click();
   assert.equal(w.location.pathname,"/item");
   assert.match(d.querySelector(".item-report").textContent,/Auction listings/);
@@ -902,16 +903,16 @@ async function runSimulation() {
     control.dispatchEvent(new w.Event("change",{bubbles:true}));
   }
   const shown = () => historyPanel.querySelector("[data-value]").textContent;
-  assert.match(historyPanel.querySelector("[data-coverage]").textContent,/3 of 16[789] hours/);
-  assert.ok(historyPanel.querySelector(".listing-inspect").textContent.includes(Intl.DateTimeFormat().resolvedOptions().timeZone));
+  assert.match(historyPanel.querySelector("[data-coverage]").textContent,/3 of 168 hours/);
+  assert.ok(historyPanel.querySelector(".listing-inspect").textContent.includes("PST"));
   chooseHistory("range","1");
   assert.ok(historyPanel.querySelector("figure").hidden);
   chooseHistory("range","custom");
-  const historyDate = [localDate.getFullYear(),String(localDate.getMonth()+1).padStart(2,"0"),String(localDate.getDate()).padStart(2,"0")].join("-");
+  const historyDate = new Date(historicDay * 1000).toISOString().slice(0,10);
   chooseHistory("from",historyDate);
   chooseHistory("through",historyDate);
   chooseHistory("interval","24");
-  assert.match(historyPanel.querySelector("[data-coverage]").textContent,/3 of 2[345] hours/);
+  assert.match(historyPanel.querySelector("[data-coverage]").textContent,/3 of 24 hours/);
   assert.equal(shown(), "4 listings");
   chooseHistory("stat","max");
   assert.equal(shown(), "8 listings");
@@ -920,9 +921,7 @@ async function runSimulation() {
   chooseHistory("measure","listings");
   chooseHistory("interval","1");
   const periodControl = d.getElementById("lh-inspect");
-  const tomorrow = new Date(localDate);
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  assert.equal(+periodControl.max, Math.ceil(tomorrow.getTime()/3600000) - firstLocalScan/3600 - 1);
+  assert.equal(periodControl.max,"23");
   assert.equal(d.getElementById("lh-stat").disabled,true);
   assert.equal((historyPanel.querySelector("path").getAttribute("d").match(/M/g)||[]).length,3);
   periodControl.value = 1;
@@ -930,7 +929,7 @@ async function runSimulation() {
   assert.equal(shown(),"No observation");
   periodControl.value = 3;
   periodControl.dispatchEvent(new w.Event("input",{bubbles:true}));
-  assert.match(periodControl.getAttribute("aria-valuetext"), /0 listings.*1 of 1 hour observed/);
+  assert.match(periodControl.getAttribute("aria-valuetext"), /0 listings.*03:00 PST.*1 of 1 hour observed/);
   assert.equal(d.querySelectorAll(".sd-plot path[d]").length,2);
   const priceControl = d.querySelector(".sd-control input");
   assert.match(priceControl.getAttribute("aria-valuetext"), /2c.*5 units.*8 units\/hour/);

@@ -225,6 +225,7 @@ class HostTests(unittest.TestCase):
         code, html, html_headers = self.req("/", headers={"Accept-Encoding":"gzip"})
         self.assertEqual((code, html_headers["X-WoW-Version"]), (200, prepared_headers["X-WoW-Version"]))
         html = gzip.decompress(html).decode()
+        self.assertIn("Report date (PST)", html)
         embedded = re.search(r'<script id="home-data"[^>]*>(.*?)</script>', html, re.S)
         self.assertEqual(json.loads(embedded[1]), home)
         rows = re.search(r'<tbody id="body">(.*?)</tbody>', html, re.S)[1]
@@ -244,7 +245,7 @@ class HostTests(unittest.TestCase):
         self.assertEqual(by_id[1001]["listing_detail"]["tiers"], [[2,11,2,5.5,4,4]])
         self.assertEqual(by_id[1001]["supply_demand"], {"points":[[5.5,4,6]],"pairs":1,"seconds":3600})
         import datetime
-        observation = datetime.datetime.fromtimestamp(at,datetime.timezone.utc)
+        observation = datetime.datetime.fromtimestamp(at,datetime.timezone(datetime.timedelta(hours=-8)))
         slot = str(observation.weekday()*24 + observation.hour)
         self.assertEqual(by_id[1001]["calendar"][slot], [5.5,4,2,1,1,1])
         self.assertEqual(by_id[1002]["calendar"][slot], [None,0,0,0,1,1])
@@ -288,7 +289,7 @@ class HostTests(unittest.TestCase):
             self.req("/api/report", headers={"If-None-Match": headers["ETag"]})[0], 304
         )
         self.assertEqual(self.req("/api/report", method="HEAD")[:2], (200, b""))
-        cached = Path(self.temp.name) / "prepared-dashboard-v5-Forever-US-Normal-Alliance-6h.json.gz"
+        cached = Path(self.temp.name) / "prepared-dashboard-v6-Forever-US-Normal-Alliance-6h.json.gz"
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             if cached.exists() and json.loads(gzip.decompress(cached.read_bytes()))["upload_revision"] == bundle["revision"]:
@@ -321,7 +322,8 @@ class HostTests(unittest.TestCase):
                                  lots=[[1,unit,6]],observed_at=at) for item,unit in quotes.items()}
             captures.append(dict(captured_at=at,prices=prices,listed_units={ore:6,output:6}))
         # One older scan supplies the daily edition's three-week comparison.
-        baseline = (hour//24 - 22)*86400 + 12*3600
+        pst_midnight = ((hour-8)//24*24 + 8)*3600
+        baseline = pst_midnight - 22*86400 + 12*3600
         old_prices = {item: dict(total_buyout=unit*6,units=6,auctions=6,lots=[[1,unit,6]],observed_at=baseline)
                       for item,unit in [(ore,40),(output,200)]}
         captures.insert(0,dict(captured_at=baseline,prices=old_prices,listed_units={ore:6,output:6}))
@@ -343,7 +345,7 @@ class HostTests(unittest.TestCase):
             self.fail("Updated forecast missing from dashboard")
         item = next(i for i in snapshot["items"] if i["id"]==output)
         edition = snapshot["daily_market"][0]
-        self.assertEqual(edition["date"], (hour//24-1)*86400)
+        self.assertEqual(edition["date"], pst_midnight - 86400)
         comparison = edition["comparisons"]["21"]
         self.assertEqual((comparison["items"],comparison["routes"],comparison["prior_hours"]), (2,1,1))
         self.assertEqual(comparison["cost_change"],25)

@@ -1,6 +1,6 @@
 "use strict";
 
-const dailyDate = new Intl.DateTimeFormat("en-US", {timeZone:"UTC",month:"short",day:"numeric",year:"numeric"});
+const dailyDate = new Intl.DateTimeFormat("en-US", {timeZone:pstZone,month:"short",day:"numeric",year:"numeric"});
 const editionDate = t => dailyDate.format(t * 1000);
 const dailyCount = n => n.toLocaleString();
 const pctMove = n => n == null ? "—" : (n > 0 ? "+" : "") + n.toLocaleString(undefined,{maximumFractionDigits:1}) + "%";
@@ -27,14 +27,14 @@ function showDailyEdition() {
   const teaser = $("daily-teaser"), story = $("daily-story");
   if (!e || !e.hours) {
     teaser.textContent = e ? editionDate(e.date) + " · No archived observations" : "Waiting for market history";
-    story.textContent = "This market has no archived observations for this edition. Reports use completed UTC days.";
+    story.textContent = "This market has no archived observations for this edition. Reports use completed PST days.";
     return;
   }
   teaser.textContent = editionDate(e.date) + " · " + dailyCount(e.items) + " items priced" +
     (e.routes ? " · " + dailyCount(e.profitable) + " of " + dailyCount(e.routes) + " craft routes above break-even" : "");
   const gap = Number($("daily-gap").value), c = e.comparisons[gap];
   const prior = editionDate(e.date - gap * 86400);
-  const coverage = '<p class="daily-coverage">' + e.hours + '/24 hours observed · ' + esc(dailyScope) + ' · Compared with ' + prior + ' UTC' + (c?.prior_hours != null ? ' (' + c.prior_hours + '/24 hours observed)' : '') + '</p>';
+  const coverage = '<p class="daily-coverage">' + e.hours + '/24 hours observed · ' + esc(dailyScope) + ' · Compared with ' + prior + ' PST' + (c?.prior_hours != null ? ' (' + c.prior_hours + '/24 hours observed)' : '') + '</p>';
   if (!c || !(c.items || c.routes || c.stock_items)) {
     story.innerHTML = coverage + '<p>There are too few overlapping observations to compare these dates. A shorter comparison may have more coverage.</p>';
     return;

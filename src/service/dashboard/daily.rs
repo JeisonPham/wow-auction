@@ -1,8 +1,10 @@
-//! Compare closed UTC days using the same items and direct craft exits on both sides.
+//! Compare closed PST days using the same items and direct craft exits on both sides.
+use auction_calculations::{pst_day, pst_midnight};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+#[cfg(test)]
 const DAY: u64 = 86400;
 const DAYS: usize = 27; // The oldest day in the rolling 28-day hourly archive can be partial.
 fn rows(v: &Value) -> &[Value] {
@@ -204,7 +206,7 @@ impl Cache {
         let items = rows(&report["items"]);
         let routes = routes(items);
         let mut key = DefaultHasher::new();
-        (report["prepared_at"].as_u64().unwrap_or(0) / DAY).hash(&mut key);
+        pst_day(report["prepared_at"].as_u64().unwrap_or(0)).hash(&mut key);
         archive["closed_edits"].hash(&mut key);
         for item in items {
             (&item["id"], &item["auctionable"], &item["vendor_buy"]).hash(&mut key);
@@ -225,15 +227,14 @@ impl Cache {
 }
 
 fn build(report: &Value, archive: &Value, routes: &[Route<'_>]) -> Value {
-    let today = report["prepared_at"].as_u64().unwrap_or(0) / DAY;
-    if today < DAYS as u64 {
+    let today = pst_day(report["prepared_at"].as_u64().unwrap_or(0));
+    if today < DAYS as i64 {
         return json!([]);
     }
-    let first = today - DAYS as u64;
+    let first = today - DAYS as i64;
     let day_of = |t: u64| {
-        (t / DAY)
-            .checked_sub(first)
-            .and_then(|n| (n < DAYS as u64).then_some(n as usize))
+        let index = pst_day(t) - first;
+        (0..DAYS as i64).contains(&index).then_some(index as usize)
     };
     let items = rows(&report["items"]);
     let mut needs: HashMap<u64, BTreeSet<u64>> = HashMap::new();
@@ -352,7 +353,7 @@ fn build(report: &Value, archive: &Value, routes: &[Route<'_>]) -> Value {
                 }
             }
             json!({
-                "date": (first + index as u64) * DAY,
+                "date": pst_midnight(first + index as i64),
                 "hours": day.hours.count_ones(),
                 "items": day.quotes.values().filter(|q| q.price.is_some()).count(),
                 "routes": day.margins.iter().flatten().count(),
@@ -368,8 +369,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn closes_the_edition_at_midnight_pst() {
+        let midnight = 100 * DAY + 8 * 3600;
+        let mut report = json!({"prepared_at":midnight-1,"items":[]});
+        let archive = json!({"coverage":[midnight-3600,midnight]});
+        let mut cache = Cache::default();
+        let last = &cache.report(&report, &archive)[0];
+        assert_eq!(last["date"], midnight - 2 * DAY);
+        assert_eq!(last["hours"], 0);
+        report["prepared_at"] = json!(midnight);
+        let last = &cache.report(&report, &archive)[0];
+        assert_eq!(last["date"], midnight - DAY);
+        assert_eq!(last["hours"], 1);
+    }
+
+    #[test]
     fn prices_matched_routes_and_separates_supply_costs_and_proceeds() {
-        let today = 100 * DAY;
+        let today = 100 * DAY + 8 * 3600;
         let recent = today - DAY;
         let before = recent - 21 * DAY;
         let route = json!({"kind":"craft_auction","name":"Wand","quantity":1,"inputs":[{"id":1,"quantity":2}]});
@@ -414,7 +430,7 @@ mod tests {
 
     #[test]
     fn full_scan_omissions_are_zero_and_unobserved_days_have_no_comparison() {
-        let today = 100 * DAY;
+        let today = 100 * DAY + 8 * 3600;
         let recent = today - DAY;
         let before = recent - DAY;
         let report = json!({"prepared_at":today,"items":[{"id":1},{"id":2}]});

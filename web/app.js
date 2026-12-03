@@ -24,7 +24,8 @@ const age = (t) => {
         ? Math.floor(n / 3600) + "h " + Math.floor((n % 3600) / 60) + "m"
         : Math.floor(n / 86400) + "d";
 };
-const timestamp = (t) => (t ? new Date(t * 1000).toLocaleString() : "—");
+const timestampFormat = new Intl.DateTimeFormat(undefined, {timeZone:pstZone, dateStyle:"short", timeStyle:"medium"});
+const timestamp = t => t ? timestampFormat.format(t * 1000) + " PST" : "—";
 function money(n) {
   if (n == null) return "—";
   const a = Math.abs(n),

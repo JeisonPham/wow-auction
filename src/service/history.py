@@ -169,8 +169,9 @@ def archive(db, items, first, last):
             if row[2] == 0:
                 row[1:5] = [None, 0, 0, None]
     # The daily brief can reuse closed days when only today's listings are updated.
+    midnight_pst = (last - 8) // 24 * 24 + 8
     closed_edits = list(db.execute("SELECT hour,revision FROM sale_edits WHERE hour>=? AND hour<? ORDER BY hour",
-                                   (last // 24 * 24 - 27 * 24, last // 24 * 24)))
+                                   (midnight_pst - 27 * 24, midnight_pst)))
     return {"closed_edits": closed_edits, "coverage": sorted(h*HOUR for h in coverage), "level_books": levels_by_item,
             "coverage_depth": [[h*HOUR, *observation] for h, observation in sorted(coverage.items())],
             "items": {item: [row for hour, row in sorted(hours.items())

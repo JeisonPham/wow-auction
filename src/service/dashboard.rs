@@ -20,7 +20,7 @@ pub(super) type Published = RwLock<Option<Arc<Snapshot>>>;
 // must not be served on restart while a replacement is being calculated.
 fn cache_file(c: &Config) -> String {
     format!(
-        "prepared-dashboard-v5-{}-{}-{}h.json.gz",
+        "prepared-dashboard-v6-{}-{}-{}h.json.gz",
         c.region, c.market, c.sale_horizon
     )
 }
@@ -193,7 +193,7 @@ mod tests {
     fn homepage_contains_market_totals_prices_and_versioned_art_before_scripts_run() {
         let mut report = json!({
             "catalog": {"recipes": 2051}, "trial_results": [],
-            "items": [{"id": 2840, "name": "Copper Bar", "estimate": 23, "listed_units": 0, "routes": []}]
+            "items": [{"id": 2840, "name": "Copper Bar", "estimate": 23, "listed_units": 0, "checked_at":946684800, "routes": []}]
         });
         let pages = Pages::build(&mut report, "/m/Forever-US/Normal-Alliance");
         let body = homepage_html(&assets::INDEX, &pages, "\"test\"", &report);
@@ -205,6 +205,7 @@ mod tests {
             "<dd id=\"coverage\">1</dd>",
             "/m/Forever-US/Normal-Alliance/item?item=2840",
             "<td>23c</td>",
+            "<td>1999-12-31 16:00 PST</td>",
             "url(\"/auction-hall.webp?v=",
             "url(\"/auction-hall-small.webp?v=",
         ] {

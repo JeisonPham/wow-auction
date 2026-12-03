@@ -85,51 +85,24 @@ function saleForecastPanel(item) {
     <div class="item-table-scroll"><table><thead><tr><th>Method</th><th>Weighted error</th><th>Over reserve</th></tr></thead><tbody>${rows}</tbody></table></div></details>` : ""}</section>`;
 }
 
-// The calendar and price model group numeric timestamps by day and hour.
-// Shift each observation by its own offset only for these wall-clock groupings.
-const localWallSeconds = t => t - new Date(t * 1000).getTimezoneOffset() * 60;
-const itemHistoryCache = new WeakMap();
-function itemCalendarHistory(item, zone) {
-  const asOf = report.prepared_at ?? report.generated_at;
-  const cached = itemHistoryCache.get(item);
-  if (cached?.zone === zone && cached.asOf === asOf && cached.hours === item.hours && cached.covered === report.covered_hours) return cached;
-  let calendar, daily;
-  if (zone === "UTC") {
-    calendar = {...report.empty_calendar, ...item.calendar};
-    daily = item.charts?.daily;
-  } else {
-    const empty = new Set(report.covered_hours);
-    const hours = (item.hours || []).map(([time, price, units, listings]) => {
-      empty.delete(time);
-      return [localWallSeconds(time), price, units, listings];
-    });
-    // Match omissions before conversion: the two fall-back hours can have different stock.
-    for (const t of empty) hours.push([localWallSeconds(t), null, 0, 0]);
-    calendar = AuctionMath.call("weekdayCalendar", hours);
-    if (item.charts?.daily) daily = AuctionMath.call("daily", hours, localWallSeconds(asOf) * 1000);
-  }
-  const history = {calendar, daily, zone, asOf, hours:item.hours, covered:report.covered_hours};
-  itemHistoryCache.set(item, history);
-  return history;
-}
-
-function weekCalendar(cells, zone) {
+function weekCalendar(item) {
+  const cells = {...report.empty_calendar, ...item.calendar};
   const head = weekdays.map(day => '<th scope="col">' + day.slice(0,3) + '</th>').join("");
   const body = Array.from({length:24}, (_,hour) => {
     const columns = weekdays.map((day, index) => {
       const cell = cells[index*24 + hour];
       if (!cell) return '<td class="unobserved" aria-label="No observation">—</td>';
       const [price,units,listings,prices,stocks,counts] = cell;
-      const coverage = day + " " + clockHour(hour) + " " + zone + " · " + prices + " price, " + counts + " listing-count and " + stocks + " unit observations";
+      const coverage = day + " " + clockHour(hour) + " PST · " + prices + " price, " + counts + " listing-count and " + stocks + " unit observations";
       return '<td title="' + esc(coverage) + '"><span>' + money(price) + '</span><small>' +
         observedNumber(listings) + ' listings · ' + observedNumber(units) + ' units</small></td>';
     }).join("");
     return '<tr><th scope="row">' + clockHour(hour) + '</th>' + columns + '</tr>';
   }).join("");
   return '<section class="route-panel week-calendar"><h2>Weekday and hour</h2>' +
-    '<p>Median unit price, auction listings and listed units over the last 28 days in ' + esc(zone) + '. A dash means no observation for that measure. Zero means a scan found no stock.</p>' +
+    '<p>Median unit price, auction listings and listed units over the last 28 days in PST. A dash means no observation for that measure. Zero means a scan found no stock.</p>' +
     (Object.keys(cells).length ? "" : "<p>No price or listing observations in the last 28 days.</p>") +
-    '<div class="item-table-scroll" tabindex="0" aria-label="Weekday and hour table"><table><thead><tr><th scope="col">Local hour</th>' +
+    '<div class="item-table-scroll" tabindex="0" aria-label="Weekday and hour table"><table><thead><tr><th scope="col">Hour (PST)</th>' +
     head + '</tr></thead><tbody>' + body + '</tbody></table></div></section>';
 }
 
@@ -154,24 +127,13 @@ function listingPanel(item) {
       '<p>'+(book.available === 0 ? "This scan found no listings." : "This scan recorded stock without individual stack prices.")+'</p>') + '</section>';
 }
 
-const listingPeriodDate = hour => new Date(localWallSeconds(hour * 3600) * 1000).toISOString().slice(0, 10);
+const listingPeriodDate = hour => pstDateKey(hour * 3600000);
 function listingDateBoundary(value, daysLater = 0) {
-  const [year, month, day] = value.split("-").map(Number);
-  // The archive samples on whole epoch hours. Include samples starting inside the local date.
-  return Math.ceil(new Date(year, month - 1, day + daysLater).getTime() / 3600000);
-}
-function listingRangeStart(end, days) {
-  if (days === 1) return end - 24;
-  const date = new Date(end * 3600000);
-  date.setDate(date.getDate() - days);
-  return Math.ceil(date.getTime() / 3600000);
-}
-function listingOffsets(start, end) {
-  return Array.from({length:end - start}, (_, i) => -new Date((start + i) * 3600000).getTimezoneOffset());
+  return Date.parse(value + "T00:00:00Z") / 3600000 - pstOffsetHours + daysLater * 24;
 }
 let inspectedListingPeriod;
 
-function listingHistoryPanel(zone) {
+function listingHistoryPanel() {
   return `<section class="route-panel listing-history" aria-labelledby="listing-history-title">
     <h2 id="listing-history-title">Listings over time</h2>
     <div class="listing-filters">
@@ -179,7 +141,7 @@ function listingHistoryPanel(zone) {
       <label>Time range<select id="lh-range"><option value="1">Last 24 hours</option><option value="7" selected>Last 7 days</option><option value="14">Last 14 days</option><option value="28">Last 28 days</option><option value="custom">Custom dates</option></select></label>
       <label>Interval<select id="lh-interval"><option value="1">Hourly</option><option value="6" selected>6 hours</option><option value="24">Daily</option><option value="168">Weekly</option></select></label>
       <label>Show<select id="lh-stat"><option value="median">Median</option><option value="min">Minimum</option><option value="max">Maximum</option></select></label>
-      <label hidden>From (local date)<input id="lh-from" type="date"></label><label hidden>Through (local date)<input id="lh-through" type="date"></label>
+      <label hidden>From (PST)<input id="lh-from" type="date"></label><label hidden>Through (PST)<input id="lh-through" type="date"></label>
     </div>
     <p class="hint" data-coverage></p>
     <figure class="listing-figure">
@@ -188,11 +150,11 @@ function listingHistoryPanel(zone) {
         <div class="listing-plot"><svg viewBox="0 0 1000 160" preserveAspectRatio="none" role="img">
           <path></path></svg><i class="sd-guide"></i><i class="sd-dot"></i></div>
         <div class="sd-x" aria-hidden="true"><span></span><span></span><span></span></div></div>
-      <label class="listing-inspect">Inspect period (${esc(zone)})<input id="lh-inspect" type="range" min="0" step="1"></label>
+      <label class="listing-inspect">Inspect period (PST)<input id="lh-inspect" type="range" min="0" step="1"></label>
     </figure></section>`;
 }
 
-function bindListingHistory(page, item, zone) {
+function bindListingHistory(page, item) {
   const panel = page.querySelector(".listing-history");
   const measure = $("lh-measure"), range = $("lh-range"), interval = $("lh-interval"), stat = $("lh-stat");
   const from = $("lh-from"), through = $("lh-through"), slider = $("lh-inspect");
@@ -207,7 +169,7 @@ function bindListingHistory(page, item, zone) {
   const firstDate = listingPeriodDate(earliest), lastDate = listingPeriodDate(last);
   const boundedDate = (value, fallback) => value >= firstDate && value <= lastDate ? value : fallback;
   through.value = boundedDate(settings.through, lastDate);
-  from.value = boundedDate(settings.from, listingPeriodDate(listingRangeStart(last + 1, 7)));
+  from.value = boundedDate(settings.from, listingPeriodDate(last + 1 - 7 * 24));
   if (from.value > through.value) from.value = through.value;
   from.min = firstDate;
   through.max = lastDate;
@@ -216,16 +178,15 @@ function bindListingHistory(page, item, zone) {
   let bins, start, end, peak;
   const midpoint = bin => bin.start + bin.hours / 2;
   const position = hour => (hour - start) / (end - start);
-  const format = {month:"short", day:"numeric", hour:"2-digit", minute:"2-digit", hourCycle:"h23"};
+  const format = {timeZone:pstZone, month:"short", day:"numeric", hour:"2-digit", minute:"2-digit", hourCycle:"h23"};
   const axisTime = new Intl.DateTimeFormat(undefined, format);
-  const detailTime = new Intl.DateTimeFormat(undefined, {...format, timeZoneName:"shortOffset"});
   const unitLabel = value => measure.value === "units" ? (value === 1 ? "unit" : "units") : (value === 1 ? "listing" : "listings");
 
   function inspect(index, remember) {
     const bin = bins[index], value = bin[stat.value];
     if (remember) inspectedListingPeriod = {key, hour:midpoint(bin)};
     const label = value == null ? "No observation" : observedNumber(value) + " " + unitLabel(value);
-    const period = detailTime.format(bin.start * 3600000) + (bin.hours === 1 ? "" : " – " + detailTime.format((bin.start + bin.hours - 1) * 3600000));
+    const period = axisTime.format(bin.start * 3600000) + (bin.hours === 1 ? "" : " – " + axisTime.format((bin.start + bin.hours - 1) * 3600000)) + " PST";
     const detail = period + " · " + bin.count + " of " + bin.hours + (bin.hours === 1 ? " hour observed" : " hours observed");
     panel.querySelector("[data-value]").textContent = label;
     panel.querySelector("[data-period-label]").textContent = detail;
@@ -242,12 +203,12 @@ function bindListingHistory(page, item, zone) {
     from.max = through.value;
     through.min = from.value;
     stat.disabled = interval.value === "1";
-    start = Math.max(earliest, custom ? listingDateBoundary(from.value) : listingRangeStart(last + 1, Number(range.value)));
+    start = Math.max(earliest, custom ? listingDateBoundary(from.value) : last + 1 - Number(range.value) * 24);
     end = custom ? Math.min(last + 1, listingDateBoundary(through.value, 1)) : last + 1;
     const units = measure.value === "units";
     const samples = (item.hours || []).map(([t, , stock, count]) => [t, units ? stock : (count ?? (stock === 0 ? 0 : null))]);
     bins = AuctionMath.call("listingHistory", samples, report.covered_hours || [], start, end - 1,
-      Number(interval.value), listingOffsets(start, end));
+      Number(interval.value));
     const count = bins.reduce((total, bin) => total + bin.count, 0);
     const metric = measure.selectedOptions[0].textContent;
     figure.hidden = !count;
@@ -266,7 +227,7 @@ function bindListingHistory(page, item, zone) {
     labels[1].hidden = end - start < 3;
     labels[2].textContent = axisTime.format(end * 3600000);
     const svg = plot.querySelector("svg");
-    svg.setAttribute("aria-label", metric + " over time in " + zone + ", " + interval.selectedOptions[0].textContent);
+    svg.setAttribute("aria-label", metric + " over time in PST, " + interval.selectedOptions[0].textContent);
     let path = "", previousKnown = false;
     for (const bin of bins) {
       const value = bin[stat.value];
@@ -317,22 +278,20 @@ function renderItemPage() {
   const book = item.listing_snapshot, detail = item.listing_detail;
   const inspectingAsk = document.activeElement?.matches(".sd-control input");
   const listingFocus = document.activeElement?.closest(".listing-history") && document.activeElement.id;
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "local time";
-  const history = itemCalendarHistory(item, zone);
   let trend = "";
-  if (history.daily) {
+  if (item.charts?.daily) {
     const key = "item-detail/" + item.id;
     prepareTiming(key, [], null, false);
     trend = '<section class="route-panel"><h2>Daily price trend</h2>' +
-      dailyPriceChart([], key, key, history.daily, zone) + '</section>';
+      dailyPriceChart([], key, key, item.charts.daily) + '</section>';
   }
   page.innerHTML = '<div class="item-report"><p class="route-subtitle">Item #' + item.id + ' · '+esc(report.region)+' / '+esc(report.market)+'</p>' +
     '<dl class="route-metrics">'+fact("Latest unit quote",money(item.estimate))+fact("Forecast auction price",item.sale_average ? money(item.sale_average.unit) + " · " + item.sale_average.hours + " sampled hours" : "Needs three sampled hours in the last seven days")+fact("Lowest listed ask",money(detail?.lowest))+
     fact("Unit-weighted mean ask",money(detail?.mean))+fact("Auction listings",observedNumber(detail?.count))+fact("Listed units",observedNumber(book?.available))+'</dl>'+
     '<p class="hint">'+esc(priceObservation(item))+(item.estimate_at ? ' · '+esc(timestamp(item.estimate_at)) : '')+'</p>'+
     (item.vendor_buy != null || item.vendor_sell != null ? '<p>Vendor purchase · '+money(item.vendor_buy)+' &nbsp; Vendor payout · '+money(item.vendor_sell)+'</p>' : '') +
-    marketSimulationButton(item,0)+listingHistoryPanel(zone)+saleForecastPanel(item)+itemRoutesPanel(item)+supplyDemandPanel(item)+listingPanel(item)+weekCalendar(history.calendar, zone)+trend+'</div>';
-  bindListingHistory(page,item,zone);
+    marketSimulationButton(item,0)+listingHistoryPanel()+saleForecastPanel(item)+itemRoutesPanel(item)+supplyDemandPanel(item)+listingPanel(item)+weekCalendar(item)+trend+'</div>';
+  bindListingHistory(page,item);
   bindSupplyDemand(page,item);
   if (listingFocus) $(listingFocus)?.focus({preventScroll:true});
   if (inspectingAsk) page.querySelector(".sd-control input")?.focus({preventScroll:true});

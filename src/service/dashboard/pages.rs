@@ -271,12 +271,18 @@ fn home_row(item: &Value, prefix: &str) -> String {
     let units = item["listed_units"]
         .as_u64()
         .map_or_else(|| "—".into(), |n| n.to_string());
+    let pst = chrono::FixedOffset::east_opt((auction_calculations::PST_OFFSET_HOURS * 3600) as i32)
+        .unwrap();
     let checked = item["checked_at"]
         .as_i64()
         .and_then(|v| chrono::DateTime::from_timestamp(v, 0))
         .map_or_else(
             || "—".into(),
-            |v| v.format("%Y-%m-%d %H:%M UTC").to_string(),
+            |v| {
+                v.with_timezone(&pst)
+                    .format("%Y-%m-%d %H:%M PST")
+                    .to_string()
+            },
         );
     format!("<tr><td><a class=\"rowname\" href=\"{prefix}/item?item={id}&amp;from=market\">{name} <span class=\"id\">#{id}</span></a></td><td>{}</td><td>{}</td><td>{units}</td><td>{checked}</td></tr>",
         money(item["estimate"].as_f64()),money(item["checked_price"].as_f64()))

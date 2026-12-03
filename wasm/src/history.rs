@@ -36,18 +36,11 @@ pub fn listing_history(args: &V) -> V {
             *value = row[1].as_f64();
         }
     }
-    // Use the browser's offset at each sample instant, including partial-hour
-    // offsets. A repeated local hour still represents two distinct hourly scans.
-    let offsets = rows(&args[5]);
     let period = |i: usize| {
         let hour = (first + i as u64) as i128;
-        if step == 1 {
-            return hour;
-        }
-        let minutes = offsets.get(i).and_then(V::as_i64).unwrap_or(0);
-        // The Unix epoch was a Thursday. Align weeks to local Monday.
-        let monday = if step == 168 { 3 * 24 * 60 } else { 0 };
-        (hour * 60 + i128::from(minutes) + monday).div_euclid(i128::from(step) * 60)
+        // The Unix epoch was a Thursday. Align weeks to Monday at midnight PST.
+        let monday = if step == 168 { 3 * 24 } else { 0 };
+        (hour + i128::from(PST_OFFSET_HOURS) + monday).div_euclid(i128::from(step))
     };
     let mut bins = Vec::new();
     let mut offset = 0;
@@ -69,7 +62,7 @@ pub fn listing_history(args: &V) -> V {
 pub fn best(samples: &[(u64, f64)], highest: bool) -> V {
     let mut bins: [Vec<f64>; 24] = Default::default();
     for &(t, value) in samples {
-        bins[(t / 3600 % 24) as usize].push(value)
+        bins[((t / 3600) as i64 + PST_OFFSET_HOURS).rem_euclid(24) as usize].push(value)
     }
     let sampled: Vec<_> = bins
         .iter_mut()
@@ -102,13 +95,10 @@ pub fn best(samples: &[(u64, f64)], highest: bool) -> V {
         "minDays":days.clone().min(),"maxDays":days.max()})
 }
 pub fn daily(a: &V) -> V {
-    let first = (uint(&a[1]) / 86400000).saturating_sub(27);
+    let first = pst_day(uint(&a[1]) / 1000) - 27;
     let mut bins: [Vec<f64>; 28] = Default::default();
     for (t, v) in samples(&a[0]) {
-        if let Some(bin) = (t / 86400)
-            .checked_sub(first)
-            .and_then(|d| bins.get_mut(d as usize))
-        {
+        if let Some(bin) = bins.get_mut((pst_day(t) - first) as usize) {
             bin.push(v)
         }
     }
@@ -118,7 +108,7 @@ pub fn daily(a: &V) -> V {
         .filter(|(_, v)| !v.is_empty())
         .map(|(hour, v)| json!({"hour":hour,"count":v.len(),"value":median(v)}))
         .collect();
-    json!({"dates":(first..first+28).map(|d|d*86400000).collect::<Vec<_>>(),"sampled":sampled})
+    json!({"dates":(first..first+28).map(|d|pst_midnight(d)*1000).collect::<Vec<_>>(),"sampled":sampled})
 }
 pub fn profile(a: &V) -> V {
     profile_with_costs(a, |_, _| {})
