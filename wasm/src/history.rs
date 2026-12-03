@@ -36,22 +36,33 @@ pub fn listing_history(args: &V) -> V {
             *value = row[1].as_f64();
         }
     }
+    // Use the browser's offset at each sample instant, including partial-hour
+    // offsets. A repeated local hour still represents two distinct hourly scans.
+    let offsets = rows(&args[5]);
+    let period = |i: usize| {
+        let hour = (first + i as u64) as i128;
+        if step == 1 {
+            return hour;
+        }
+        let minutes = offsets.get(i).and_then(V::as_i64).unwrap_or(0);
+        // The Unix epoch was a Thursday. Align weeks to local Monday.
+        let monday = if step == 168 { 3 * 24 * 60 } else { 0 };
+        (hour * 60 + i128::from(minutes) + monday).div_euclid(i128::from(step) * 60)
+    };
     let mut bins = Vec::new();
     let mut offset = 0;
-    while offset < hours.len() {
+    for end in 1..=hours.len() {
+        if end < hours.len() && period(end) == period(offset) {
+            continue;
+        }
         let start = first + offset as u64;
-        // 1970-01-01 was a Thursday; weekly bins start on Mondays.
-        let phase = (start % step + if step == 168 { 72 } else { 0 }) % step;
-        let span = (step - phase).min((hours.len() - offset) as u64) as usize;
-        let mut values: Vec<_> = hours[offset..offset + span]
-            .iter()
-            .flatten()
-            .copied()
-            .collect();
+        let mut values: Vec<_> = hours[offset..end].iter().flatten().copied().collect();
         let typical = (!values.is_empty()).then(|| median(&mut values));
-        bins.push(json!({"start":start, "hours":span, "count":values.len(),
-            "min":values.first(), "median":typical, "max":values.last()}));
-        offset += span;
+        bins.push(
+            json!({"start":start, "hours":end-offset, "count":values.len(),
+            "min":values.first(), "median":typical, "max":values.last()}),
+        );
+        offset = end;
     }
     V::Array(bins)
 }

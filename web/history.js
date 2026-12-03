@@ -53,16 +53,16 @@ function timingText(label, result, basis = "per batch") {
   );
 }
 
-const utcHour = (hour) => String(hour).padStart(2, "0") + ":00";
+const clockHour = (hour) => String(hour).padStart(2, "0") + ":00";
 
-function dailyPriceChart(samples, url, key, prepared) {
+function dailyPriceChart(samples, url, key, prepared, zone = "UTC") {
   const profile = prepared ?? AuctionMath.call("daily", samples, Date.now());
   const dates = profile.dates.map(t => new Date(t).toISOString().slice(0, 10));
   const sampled = profile.sampled;
-  return hourlyChart([["Unit price", { sampled }]], url, key, null, dates);
+  return hourlyChart([["Unit price", { sampled }]], url, key, null, dates, zone);
 }
 
-function hourlyChart(columns, url, key, highPrice, dates) {
+function hourlyChart(columns, url, key, highPrice, dates, zone = "UTC") {
   const entry = timingCache.get(url);
   const series = columns.map(([label, side]) => ({
     label,
@@ -98,7 +98,7 @@ function hourlyChart(columns, url, key, highPrice, dates) {
       maximumSignificantDigits: 3,
       notation: n >= 1000 ? "compact" : "standard",
     }) + unit;
-  const periodLabel = (n) => (dates ? dates[n] : utcHour(n)) + " UTC";
+  const periodLabel = (n) => (dates ? dates[n] : clockHour(n)) + " " + zone;
   const hours = Array.from({ length: dates?.length || 24 }, (_, hour) => hour);
   const selected =
     entry.hours?.get(key) ??
@@ -140,7 +140,7 @@ function hourlyChart(columns, url, key, highPrice, dates) {
           return `<span class="hour-bar series-${i}" data-detail="${esc(detail)}" style="${style}" ${s.best.has(hour) ? "data-best" : ""}></span>`;
         })
         .join("");
-      return `<div data-hour="${hour}" data-label="${periodLabel(hour)}" class="${hour === selected ? "inspected" : ""}">${bars}</div>`;
+      return `<div data-hour="${hour}" data-label="${esc(periodLabel(hour))}" class="${hour === selected ? "inspected" : ""}">${bars}</div>`;
     })
     .join("");
   const rules = series
@@ -176,15 +176,15 @@ function hourlyChart(columns, url, key, highPrice, dates) {
     ...series.map((s) => s.label + " " + point(s, selected).detail),
   ].join(", ");
   return `<figure class="hourly-chart" style="--chart-periods:${hours.length}" data-chart-key="${esc(key)}" data-chart-url="${esc(url)}">
-    <figcaption><strong>${title}</strong><span>${bestKey}${dates ? "Daily medians · UTC" : "28-day medians"}</span></figcaption>
+    <figcaption><strong>${title}</strong><span>${bestKey}${dates ? "Daily medians · " + esc(zone) : "28-day medians"}</span></figcaption>
     <div class="hour-graph">
       <div class="hour-y" aria-hidden="true"><span>${tick(top)}</span><span>${tick(middle)}</span><span>0</span></div>
       <div class="hour-plot" aria-hidden="true">${bands}${rules}</div>
       <div class="hour-x" aria-hidden="true">${ticks}</div>
       <input class="hour-slider" type="range" min="0" max="${hours.length - 1}" step="1" value="${selected}"
-        aria-label="Inspect ${dates ? "day" : "hour"} in UTC" aria-valuetext="${esc(description)}">
+        aria-label="Inspect ${dates ? "day" : "hour"} in ${esc(zone)}" aria-valuetext="${esc(description)}">
     </div>
-    <div class="hour-readout"><b data-hour-label>${label}</b>${metrics}</div>
+    <div class="hour-readout"><b data-hour-label>${esc(label)}</b>${metrics}</div>
   </figure>`;
 }
 

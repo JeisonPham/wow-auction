@@ -92,6 +92,44 @@ assert.match(early, /style="height:0%"/);
 assert.doesNotMatch(early, /data-best/);
 assert.doesNotMatch(chartFor(bestHour([], false), {state:"fixed", value:null}), /hour-plot/);
 assert.equal((chartFor({state:"fixed", value:0}, {state:"fixed", value:100}).match(/class="vendor-rule/g) || []).length, 2);
+// Exercise the browser's local calendar together with the compiled aggregation model.
+const engine = require("./wasm.cjs").engine;
+const hourAt = iso => Date.parse(iso) / 3600000;
+const report = {prepared_at:Date.parse("2026-11-01T18:00Z")/1000};
+const local = vm.runInNewContext(fs.readFileSync("web/item.js", "utf8") +
+  ";({listingDateBoundary, listingRangeStart, listingPeriodDate, listingOffsets, itemCalendarHistory})", {AuctionMath:engine, report});
+const binsFor = (start, end, interval) => Array.from(engine.call("listingHistory", [], [], start, end-1, interval,
+  local.listingOffsets(start,end)), bin => bin.hours);
+const originalZone = process.env.TZ;
+try {
+  process.env.TZ = "America/Los_Angeles";
+  for (const [date, length, firstGroup] of [["2026-03-08",23,5], ["2026-11-01",25,7]]) {
+    const start = local.listingDateBoundary(date), end = local.listingDateBoundary(date,1);
+    assert.equal(end-start,length);
+    assert.equal(local.listingPeriodDate(start),date);
+    assert.notEqual(local.listingPeriodDate(start-1),date);
+    assert.deepEqual(binsFor(start,end,6),[firstGroup,6,6,6]);
+    assert.deepEqual(binsFor(start,end,24),[length]);
+    assert.deepEqual(binsFor(start,end,1),Array(length).fill(1));
+    assert.equal(end - local.listingRangeStart(end, 1),24);
+    assert.equal(end - local.listingRangeStart(end, 7),6*24+length);
+  }
+  const firstFold = hourAt("2026-11-01T08:00Z")*3600;
+  report.covered_hours = [firstFold, firstFold+3600];
+  const item = {hours:[[firstFold-7200,100,3,1],[firstFold+3600,200,6,3]], charts:{daily:{}}};
+  const history = local.itemCalendarHistory(item,process.env.TZ);
+  assert.deepEqual(Array.from(history.calendar[6*24+1]),[200,3,1.5,1,2,2]);
+  assert.deepEqual(Array.from(history.daily.sampled,b => [b.hour,b.value]),[[26,100],[27,200]]);
+  process.env.TZ = "Asia/Kathmandu";
+  const monday = local.listingDateBoundary("2026-11-02");
+  assert.equal(monday,hourAt("2026-11-01T19:00Z"));
+  assert.equal(local.listingPeriodDate(monday-1),"2026-11-01");
+  assert.deepEqual(binsFor(monday-1,monday+7,6),[1,6,1]);
+  assert.deepEqual(binsFor(monday-1,monday+7,168),[1,7]);
+} finally {
+  if (originalZone === undefined) delete process.env.TZ;
+  else process.env.TZ = originalZone;
+}
 console.log(
   "Hourly route costs, auction and disenchant proceeds, vendor prices, ties and sparse history passed.",
 );

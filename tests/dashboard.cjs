@@ -887,8 +887,11 @@ async function runSimulation() {
   const link = d.querySelector('.material-card a[href^="/item?"]');
   const linkedItem = items.find(item => item.id === Number(new URL(link.href).searchParams.get("item")));
   linkedItem.supply_demand = {points:[[2,5,8],[5,20,3]],pairs:2,seconds:7200};
-  linkedItem.hours = [[historicDay,5,20,4], [historicDay+3600,5,24,null],
-    [historicDay+3*3600,null,0,0], [historicDay+5*3600,6,30,8]];
+  const localDate = new Date(historicDay * 1000);
+  localDate.setHours(0,0,0,0);
+  const firstLocalScan = Math.ceil(localDate.getTime() / 3600000) * 3600;
+  linkedItem.hours = [[firstLocalScan,5,20,4], [firstLocalScan+3600,5,24,null],
+    [firstLocalScan+3*3600,null,0,0], [firstLocalScan+5*3600,6,30,8]];
   link.click();
   assert.equal(w.location.pathname,"/item");
   assert.match(d.querySelector(".item-report").textContent,/Auction listings/);
@@ -899,16 +902,17 @@ async function runSimulation() {
     control.dispatchEvent(new w.Event("change",{bubbles:true}));
   }
   const shown = () => historyPanel.querySelector("[data-value]").textContent;
-  assert.match(historyPanel.querySelector("[data-coverage]").textContent,/3 of 168 hours/);
-  assert.equal(shown(), "4 listings");
+  assert.match(historyPanel.querySelector("[data-coverage]").textContent,/3 of 16[789] hours/);
+  assert.ok(historyPanel.querySelector(".listing-inspect").textContent.includes(Intl.DateTimeFormat().resolvedOptions().timeZone));
   chooseHistory("range","1");
   assert.ok(historyPanel.querySelector("figure").hidden);
   chooseHistory("range","custom");
-  const historyDate = new Date(historicDay * 1000).toISOString().slice(0,10);
+  const historyDate = [localDate.getFullYear(),String(localDate.getMonth()+1).padStart(2,"0"),String(localDate.getDate()).padStart(2,"0")].join("-");
   chooseHistory("from",historyDate);
   chooseHistory("through",historyDate);
   chooseHistory("interval","24");
-  assert.match(historyPanel.querySelector("[data-coverage]").textContent,/3 of 24 hours/);
+  assert.match(historyPanel.querySelector("[data-coverage]").textContent,/3 of 2[345] hours/);
+  assert.equal(shown(), "4 listings");
   chooseHistory("stat","max");
   assert.equal(shown(), "8 listings");
   chooseHistory("measure","units");
@@ -916,7 +920,9 @@ async function runSimulation() {
   chooseHistory("measure","listings");
   chooseHistory("interval","1");
   const periodControl = d.getElementById("lh-inspect");
-  assert.equal(periodControl.max,"23");
+  const tomorrow = new Date(localDate);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  assert.equal(+periodControl.max, Math.ceil(tomorrow.getTime()/3600000) - firstLocalScan/3600 - 1);
   assert.equal(d.getElementById("lh-stat").disabled,true);
   assert.equal((historyPanel.querySelector("path").getAttribute("d").match(/M/g)||[]).length,3);
   periodControl.value = 1;

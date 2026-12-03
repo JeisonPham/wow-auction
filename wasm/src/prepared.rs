@@ -48,7 +48,7 @@ fn week_slot(t: u64) -> usize {
     (((t / 86400 + 3) % 7) * 24 + (t / 3600) % 24) as usize
 }
 
-fn calendar(data: &V, coverage: &V) -> V {
+pub(super) fn calendar(data: &V, coverage: &V) -> V {
     let mut bins: BTreeMap<usize, [Vec<f64>; 3]> = BTreeMap::new();
     let explicit: std::collections::HashSet<_> = rows(data).iter().map(|r| uint(&r[0])).collect();
     for t in rows(coverage)
