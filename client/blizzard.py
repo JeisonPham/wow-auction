@@ -60,7 +60,7 @@ def positive(value):
     return type(value) is int and 0 < value <= MAX
 
 
-def collect(items, page, commodities, at, house, counts=None):
+def collect(items, page, commodities, at, house, counts=None, price_counts=None):
     if not commodities and page.get("id") != house:
         raise ValueError("Blizzard returned a different auction house")
     if commodities and "auctions" not in page and not ("_links" in page or page.get("id") == house):
@@ -87,6 +87,9 @@ def collect(items, page, commodities, at, house, counts=None):
             raise ValueError("Invalid Blizzard buyout or quantity")
         if counts is not None:
             counts[item_id] = counts.get(item_id, 0) + 1
+        if price_counts is not None:
+            by_price = price_counts.setdefault(item_id, {})
+            by_price[total] = by_price.get(total, 0) + 1
         units = 1 if commodities else quantity
         levels = lots.setdefault(item_id, {})
         key = (units, total)
@@ -116,6 +119,7 @@ def fetch(region, market, modified, opener):
     items = {}
     depth = [None, None]
     commodity_counts = None
+    commodity_price_counts = None
     for index, suffix in enumerate(("", "/commodities")):
         url = (f"https://{host}.api.blizzard.com/data/wow/ruleset/{rule}/auctions/{house}{suffix}"
                f"?namespace=dynamic-forever-{host}")
@@ -138,9 +142,12 @@ def fetch(region, market, modified, opener):
                 raise ValueError("Invalid or older Blizzard snapshot timestamp")
             if index == 1:
                 commodity_counts = {}
-            depth[index] = collect(items, read_json(response, 128 << 20), bool(index), at, house, commodity_counts)
+                commodity_price_counts = {}
+            depth[index] = collect(items, read_json(response, 128 << 20), bool(index), at, house,
+                                   commodity_counts, commodity_price_counts)
             stamps[index] = at
-    return dict(region=region, market=market, modified=stamps, items=items, depth=depth, commodity_counts=commodity_counts)
+    return dict(region=region, market=market, modified=stamps, items=items, depth=depth,
+                commodity_counts=commodity_counts, commodity_price_counts=commodity_price_counts)
 
 
 def main():

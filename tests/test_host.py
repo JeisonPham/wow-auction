@@ -241,6 +241,8 @@ class HostTests(unittest.TestCase):
         detail_items = {i["id"]: i for i in detail["items"]}
         self.assertEqual(detail_items[2000], by_id[2000])
         self.assertEqual(detail_items[1001]["hours"], by_id[1001]["hours"])
+        priced_hour = next(row for row in by_id[1001]["hours"] if row[2] == 4)
+        self.assertEqual(by_id[1001]["level_books"][priced_hour[4]], [[4,11,2,2]])
         self.assertEqual(dashboard("item/4294967295")["items"], [])
         self.assertEqual(by_id[1001]["listing_detail"]["tiers"], [[2,11,2,5.5,4,4]])
         self.assertEqual(by_id[1001]["supply_demand"], {"points":[[5.5,4,6]],"pairs":1,"seconds":3600})
@@ -440,7 +442,7 @@ class HostTests(unittest.TestCase):
             self.assertEqual(self.req("/api/purchase-quote?" + args)[0], 400)
         def series(need, floor):
             data = json.loads(self.req(f"/api/price-history?items={ore}:{need},{legacy}&floor={floor}")[1])
-            self.assertEqual((data["timezone"], data["days"]), ("UTC", 28))
+            self.assertEqual((data["timezone"], data["timezone_label"], data["days"]), ("Etc/GMT+8", "PST", 28))
             return data["items"][str(ore)]
         hourly = series(80, 0)
         self.assertEqual(len(hourly), 7)

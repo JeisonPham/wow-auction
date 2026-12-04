@@ -596,6 +596,25 @@ td > .item-link { display: block; font-size: .85rem; }
 .listing-figure figcaption { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem 1rem; margin: .5rem 0 .8rem; }
 .listing-figure figcaption strong { color: var(--series); font-size: 1.35rem; }
 .listing-figure figcaption span { color: var(--muted); font-size: .88rem; }
+.depth-controls, .depth-pages, .depth-key { display: flex; flex-wrap: wrap; gap: .65rem 1rem; align-items: center; }
+.depth-controls label { display: grid; gap: .25rem; }
+.depth-controls input { width: 7rem; }
+.depth-key { margin: 1rem 0 .5rem; }
+.depth-key i { display: inline-block; width: 2.5rem; height: .65rem; background: linear-gradient(90deg,var(--panel),var(--gold)); }
+.item-report .depth-grid { border-collapse: separate; border-spacing: 2px; min-width: max-content; }
+.depth-grid td, .depth-grid th { padding: .4rem .55rem; border: 0; text-align: center; }
+.depth-grid th { background: var(--panel); }
+.depth-grid th:first-child { position: sticky; left: 0; text-align: left; }
+.depth-grid small { display: block; font-weight: 400; }
+.depth-grid th button { width: 100%; min-height: 44px; padding: .3rem .55rem; font-variant-numeric: tabular-nums; }
+.depth-grid button[aria-pressed=true] { border-color: var(--gold); color: var(--gold); }
+.depth-grid td { background: color-mix(in srgb,var(--gold) var(--depth-fill,0%),var(--panel)); color: var(--text); }
+.depth-grid td.depth-dense { color: var(--bg); }
+.depth-grid .depth-gap { color: var(--muted); background: repeating-linear-gradient(135deg,var(--panel) 0 4px,var(--line) 4px 5px); }
+.depth-grid .depth-unknown { color: var(--muted); background: var(--panel); }
+.depth-pages { margin-top: .75rem; font-variant-numeric: tabular-nums; }
+.depth-pages span { color: var(--muted); font-size: .85rem; }
+.price-depth [data-depth-detail] { font-variant-numeric: tabular-nums; }
 .listing-plot path { stroke-linecap: round; stroke-linejoin: round; }
 @media (max-width: 580px) {
   .listing-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -48,7 +48,7 @@ function itemRoutesPanel(item) {
       <td>${money(order?.profit)}</td><td>${hourly(order?.hourlyMean)}</td><td>${orderDownside(order)}</td><td>${money(order?.recordedSpend)}</td>` : "";
     return `<tr><td>${link}</td>${metrics}</tr>`;
   }).join("");
-  return `<section class="route-panel"><h2>Routes</h2>${hasCrafts ? itemBudgetForm(item) : ""}
+  return `<section class="route-panel item-routes"><h2>Routes</h2>${hasCrafts ? itemBudgetForm(item) : ""}
     <div class="item-table-scroll"><table><thead><tr><th>Route</th>
     ${hasCrafts ? "<th>Optimal order</th><th>Expected order profit</th><th>Mean gold/hour</th><th>5th-percentile profit</th><th>Gold to set aside</th>" : ""}
     </tr></thead><tbody>${body}</tbody></table></div></section>`;
@@ -138,7 +138,7 @@ function listingHistoryPanel() {
     <h2 id="listing-history-title">Listings over time</h2>
     <div class="listing-filters">
       <label>Measure<select id="lh-measure"><option value="listings">Auction listings</option><option value="units">Listed units</option></select></label>
-      <label>Time range<select id="lh-range"><option value="1">Last 24 hours</option><option value="7" selected>Last 7 days</option><option value="14">Last 14 days</option><option value="28">Last 28 days</option><option value="custom">Custom dates</option></select></label>
+      <label>Time range (PST)<select id="lh-range"><option value="1">Last 24 hours</option><option value="7" selected>Last 7 days</option><option value="14">Last 14 days</option><option value="28">Last 28 days</option><option value="custom">Custom dates</option></select></label>
       <label>Interval<select id="lh-interval"><option value="1">Hourly</option><option value="6" selected>6 hours</option><option value="24">Daily</option><option value="168">Weekly</option></select></label>
       <label>Show<select id="lh-stat"><option value="median">Median</option><option value="min">Minimum</option><option value="max">Maximum</option></select></label>
       <label hidden>From (PST)<input id="lh-from" type="date"></label><label hidden>Through (PST)<input id="lh-through" type="date"></label>
@@ -156,6 +156,8 @@ function listingHistoryPanel() {
 
 function bindListingHistory(page, item) {
   const panel = page.querySelector(".listing-history");
+  const updateDepth = bindPriceDepth(page,item);
+  let depthRange;
   const measure = $("lh-measure"), range = $("lh-range"), interval = $("lh-interval"), stat = $("lh-stat");
   const from = $("lh-from"), through = $("lh-through"), slider = $("lh-inspect");
   const plot = panel.querySelector(".listing-plot"), figure = panel.querySelector("figure");
@@ -209,6 +211,11 @@ function bindListingHistory(page, item) {
     const samples = (item.hours || []).map(([t, , stock, count]) => [t, units ? stock : (count ?? (stock === 0 ? 0 : null))]);
     bins = AuctionMath.call("listingHistory", samples, report.covered_hours || [], start, end - 1,
       Number(interval.value));
+    const newRange = [start,end,interval.value].join("/");
+    if (newRange !== depthRange) {
+      updateDepth(bins);
+      depthRange = newRange;
+    }
     const count = bins.reduce((total, bin) => total + bin.count, 0);
     const metric = measure.selectedOptions[0].textContent;
     figure.hidden = !count;
@@ -225,7 +232,7 @@ function bindListingHistory(page, item) {
     labels[0].textContent = axisTime.format(start * 3600000);
     labels[1].textContent = axisTime.format(Math.floor((start + end) / 2) * 3600000);
     labels[1].hidden = end - start < 3;
-    labels[2].textContent = axisTime.format(end * 3600000);
+    labels[2].textContent = axisTime.format(end * 3600000) + " PST";
     const svg = plot.querySelector("svg");
     svg.setAttribute("aria-label", metric + " over time in PST, " + interval.selectedOptions[0].textContent);
     let path = "", previousKnown = false;
@@ -277,7 +284,8 @@ function renderItemPage() {
   const fact = (label,value) => '<div><dt>'+label+'</dt><dd>'+value+'</dd></div>';
   const book = item.listing_snapshot, detail = item.listing_detail;
   const inspectingAsk = document.activeElement?.matches(".sd-control input");
-  const listingFocus = document.activeElement?.closest(".listing-history") && document.activeElement.id;
+  const listingFocus = document.activeElement?.closest(".listing-history, .price-depth") && document.activeElement.id;
+  const depthButtonFocus = document.activeElement?.hasAttribute("data-depth-index");
   let trend = "";
   if (item.charts?.daily) {
     const key = "item-detail/" + item.id;
@@ -290,9 +298,10 @@ function renderItemPage() {
     fact("Unit-weighted mean ask",money(detail?.mean))+fact("Auction listings",observedNumber(detail?.count))+fact("Listed units",observedNumber(book?.available))+'</dl>'+
     '<p class="hint">'+esc(priceObservation(item))+(item.estimate_at ? ' · '+esc(timestamp(item.estimate_at)) : '')+'</p>'+
     (item.vendor_buy != null || item.vendor_sell != null ? '<p>Vendor purchase · '+money(item.vendor_buy)+' &nbsp; Vendor payout · '+money(item.vendor_sell)+'</p>' : '') +
-    marketSimulationButton(item,0)+listingHistoryPanel()+saleForecastPanel(item)+itemRoutesPanel(item)+supplyDemandPanel(item)+listingPanel(item)+weekCalendar(item)+trend+'</div>';
+    marketSimulationButton(item,0)+listingHistoryPanel()+priceDepthPanel()+saleForecastPanel(item)+itemRoutesPanel(item)+supplyDemandPanel(item)+listingPanel(item)+weekCalendar(item)+trend+'</div>';
   bindListingHistory(page,item);
   bindSupplyDemand(page,item);
   if (listingFocus) $(listingFocus)?.focus({preventScroll:true});
+  if (depthButtonFocus) page.querySelector('[data-depth-index][aria-pressed=true]')?.focus({preventScroll:true});
   if (inspectingAsk) page.querySelector(".sd-control input")?.focus({preventScroll:true});
 }

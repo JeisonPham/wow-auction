@@ -1,7 +1,7 @@
 "use strict";
 
 const dailyDate = new Intl.DateTimeFormat("en-US", {timeZone:pstZone,month:"short",day:"numeric",year:"numeric"});
-const editionDate = t => dailyDate.format(t * 1000);
+const editionDate = t => dailyDate.format(t * 1000) + " PST";
 const dailyCount = n => n.toLocaleString();
 const pctMove = n => n == null ? "—" : (n > 0 ? "+" : "") + n.toLocaleString(undefined,{maximumFractionDigits:1}) + "%";
 let lastDailyReport, dailyScope, editionSelection;
@@ -34,7 +34,7 @@ function showDailyEdition() {
     (e.routes ? " · " + dailyCount(e.profitable) + " of " + dailyCount(e.routes) + " craft routes above break-even" : "");
   const gap = Number($("daily-gap").value), c = e.comparisons[gap];
   const prior = editionDate(e.date - gap * 86400);
-  const coverage = '<p class="daily-coverage">' + e.hours + '/24 hours observed · ' + esc(dailyScope) + ' · Compared with ' + prior + ' PST' + (c?.prior_hours != null ? ' (' + c.prior_hours + '/24 hours observed)' : '') + '</p>';
+  const coverage = '<p class="daily-coverage">' + e.hours + '/24 hours observed · ' + esc(dailyScope) + ' · Compared with ' + prior + (c?.prior_hours != null ? ' (' + c.prior_hours + '/24 hours observed)' : '') + '</p>';
   if (!c || !(c.items || c.routes || c.stock_items)) {
     story.innerHTML = coverage + '<p>There are too few overlapping observations to compare these dates. A shorter comparison may have more coverage.</p>';
     return;

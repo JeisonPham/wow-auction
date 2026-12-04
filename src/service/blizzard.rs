@@ -33,6 +33,8 @@ pub(super) struct Book {
     depth: [Option<ListingBook>; 2],
     #[serde(default)]
     commodity_counts: Option<BTreeMap<u32, u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    commodity_price_counts: Option<BTreeMap<u32, BTreeMap<u64, u64>>>,
 }
 
 impl Book {
@@ -75,6 +77,29 @@ impl Book {
                     .map_or(0, |lots| lots.iter().map(|r| r[0] * r[2]).sum());
                 if *count == 0 || *count > units {
                     return Err("Invalid commodity listing count".into());
+                }
+            }
+        }
+        if let Some(by_item) = &book.commodity_price_counts {
+            for (id, prices) in by_item {
+                let lots = book.depth[1]
+                    .as_ref()
+                    .and_then(|d| d.get(id))
+                    .ok_or("Missing commodity depth")?;
+                let valid = prices.len() == lots.len()
+                    && lots.iter().all(|&[size, price, units]| {
+                        size == 1 && prices.get(&price).is_some_and(|n| (1..=units).contains(n))
+                    });
+                let total: u128 = prices.values().map(|&n| u128::from(n)).sum();
+                if !valid
+                    || book
+                        .commodity_counts
+                        .as_ref()
+                        .and_then(|c| c.get(id))
+                        .map(|&n| u128::from(n))
+                        != Some(total)
+                {
+                    return Err("Invalid commodity counts by price".into());
                 }
             }
         }
@@ -137,19 +162,18 @@ impl Book {
                     rows.push((id, at, src, 0, 0, Some(0), vec![], Some(0)));
                     continue;
                 }
-                let levels = depth::levels(lots);
-                let [_, total, size] = levels[0];
-                let available = levels.last().unwrap()[0];
-                rows.push((
-                    id,
-                    at,
-                    src,
-                    total,
-                    size,
-                    Some(available),
-                    levels,
-                    self.count(index, id, lots),
-                ));
+                let count = self.count(index, id, lots);
+                let prices = if index == 1 {
+                    self.commodity_price_counts
+                        .as_ref()
+                        .and_then(|c| c.get(&id))
+                } else {
+                    None
+                };
+                let levels = depth::archived_levels(lots, count, prices);
+                let (_, total, size, _) = levels[0];
+                let available = levels.last().unwrap().0;
+                rows.push((id, at, src, total, size, Some(available), levels, count));
             }
         }
         if self.depth.iter().all(Option::is_some) {
@@ -228,6 +252,8 @@ fn accept(c: &Config, state: &mut State, raw: &[u8]) -> Result<()> {
             if i == 1 {
                 next.commodity_counts
                     .clone_from(&state.blizzard.commodity_counts);
+                next.commodity_price_counts
+                    .clone_from(&state.blizzard.commodity_price_counts);
             }
         } else if let (Some(book), Some(prior)) = (depth, &state.blizzard.depth[i]) {
             // Keep which endpoint last checked a sold-out item. Each endpoint has its own clock.

@@ -23,7 +23,7 @@ pub(super) type Sample = (
     u64,
     u64,
     Option<u64>,
-    Vec<[u64; 3]>,
+    Vec<depth::ArchivedLevel>,
     Option<u64>,
 );
 
@@ -89,7 +89,7 @@ pub(super) fn upload(c: &Config, b: &Bundle) -> Result<()> {
                 p.total_buyout,
                 p.units,
                 (src == Source::Full).then_some(p.units),
-                depth::levels(&p.lots),
+                depth::archived_levels(&p.lots, Some(p.auctions), None),
                 (src == Source::Full).then_some(p.auctions),
             ));
         }
@@ -104,7 +104,9 @@ pub(super) fn upload(c: &Config, b: &Bundle) -> Result<()> {
                 p.map_or(0, |p| p.total_buyout),
                 p.map_or(0, |p| p.units),
                 Some(available),
-                p.map_or_else(Vec::new, |p| depth::levels(&p.lots)),
+                p.map_or_else(Vec::new, |p| {
+                    depth::archived_levels(&p.lots, Some(p.auctions), None)
+                }),
                 Some(p.map_or(0, |p| p.auctions)),
             ));
         }

@@ -228,7 +228,7 @@ w.Worker = class {
     this.thread.terminate();
   }
 };
-const dashboardScripts = ["web/calculations.js", "web/shopping.js", "web/history.js", "web/daily.js", "web/supply-demand.js", "web/item.js", "web/route.js", "web/craft-order.js", "web/warm.js", "web/app.js"]
+const dashboardScripts = ["web/calculations.js", "web/shopping.js", "web/history.js", "web/daily.js", "web/supply-demand.js", "web/price-depth.js", "web/item.js", "web/route.js", "web/craft-order.js", "web/warm.js", "web/app.js"]
     .map((file) => fs.readFileSync(file, "utf8"))
     .join("\n");
 w.sessionStorage.wam = JSON.stringify({optimizer:{budget:"0"}}); // Older versions used a market-wide cap.
@@ -271,6 +271,8 @@ async function runSimulation() {
   assert.equal(daily.querySelector("rare"),null);
   assert.equal(new URL(daily.querySelector(".daily-analysis a").href).searchParams.get("item"),"2000");
   const edition = d.getElementById("daily-date");
+  assert.match(edition.selectedOptions[0].textContent, / PST$/);
+  assert.ok(d.getElementById("daily-teaser").textContent.startsWith(edition.selectedOptions[0].textContent));
   edition.selectedIndex = 1;
   edition.dispatchEvent(new w.Event("change"));
   assert.match(daily.textContent,/no archived observations/i);
@@ -363,8 +365,8 @@ async function runSimulation() {
   };
   async function expectCrafts(count) {
     const expected = count + (count === 1 ? " craft" : " crafts");
-    for (let i=0;i<600 && d.querySelector(".item-report .route-panel tbody tr")?.cells[1]?.textContent !== expected;i++) await wait();
-    assert.equal(d.querySelector(".item-report .route-panel tbody tr").cells[1].textContent,expected);
+    for (let i=0;i<600 && d.querySelector(".item-routes tbody tr")?.cells[1]?.textContent !== expected;i++) await wait();
+    assert.equal(d.querySelector(".item-routes tbody tr").cells[1].textContent,expected);
   }
   assert.equal(budget().value,"");
   applyBudget("0");
@@ -789,6 +791,7 @@ async function runSimulation() {
   const bar = hour => chart().querySelector('[data-hour="' + hour + '"]');
   const readout = () => chart().querySelector(".hour-readout").textContent;
   assert.equal(chart().querySelectorAll("[data-hour]").length, 24);
+  assert.match(chart().querySelector("figcaption").textContent, /28-day medians · PST$/);
   assert.equal(slider().value, "0");
   assert.equal(chart().querySelectorAll(".vendor-rule").length, 1);
   assert.ok(bar(0).querySelector("[data-best]"));
@@ -891,7 +894,8 @@ async function runSimulation() {
   const linkedItem = items.find(item => item.id === Number(new URL(link.href).searchParams.get("item")));
   linkedItem.supply_demand = {points:[[2,5,8],[5,20,3]],pairs:2,seconds:7200};
   const firstPstScan = historicDay + 8*3600;
-  linkedItem.hours = [[firstPstScan,5,20,4], [firstPstScan+3600,5,24,null],
+  linkedItem.level_books = [[[4,8,2,2],[20,40,8,2]], [[4,4,1],[24,10,1]]];
+  linkedItem.hours = [[firstPstScan,5,20,4,0], [firstPstScan+3600,5,24,null,1],
     [firstPstScan+3*3600,null,0,0], [firstPstScan+5*3600,6,30,8]];
   link.click();
   assert.equal(w.location.pathname,"/item");
@@ -912,6 +916,7 @@ async function runSimulation() {
   chooseHistory("from",historyDate);
   chooseHistory("through",historyDate);
   chooseHistory("interval","24");
+  assert.match(historyPanel.querySelector(".sd-x span:last-child").textContent, /00:00 PST$/);
   assert.match(historyPanel.querySelector("[data-coverage]").textContent,/3 of 24 hours/);
   assert.equal(shown(), "4 listings");
   chooseHistory("stat","max");
@@ -920,6 +925,31 @@ async function runSimulation() {
   assert.equal(shown(), "30 units");
   chooseHistory("measure","listings");
   chooseHistory("interval","1");
+  const depth = d.querySelector(".price-depth");
+  const depthDetail = () => depth.querySelector("[data-depth-detail]").textContent;
+  const depthColumn = i => depth.querySelector('[data-depth-index="'+i+'"]').click();
+  depthColumn(0);
+  assert.match(depthDetail(),/00:00 PST.*20 units listed.*Lowest ask 4c.*Unit #10 at 5c.*Batch buyout 48c for 10 units/);
+  const cells = () => [...depth.querySelectorAll("tbody tr")].map(row => [...row.querySelectorAll("td")].map(cell=>cell.textContent));
+  assert.deepEqual(cells()[0].slice(0,6),["0","20","—","0","—","?"]);
+  d.getElementById("pd-measure").value = "auctions";
+  d.getElementById("pd-measure").dispatchEvent(new w.Event("change"));
+  assert.deepEqual(cells()[0].slice(0,6),["0","?","—","0","—","?"]);
+  const qty = d.getElementById("pd-quantity");
+  qty.value = "3";
+  qty.dispatchEvent(new w.Event("input"));
+  assert.match(depthDetail(),/Unit #3 at 4c.*Batch buyout 16c for 4 units/);
+  depthColumn(1);
+  assert.match(depthDetail(),/Unit #3 at 4c.*Stack sizes unavailable/);
+  depthColumn(2);
+  assert.match(depthDetail(),/No scan/);
+  depthColumn(3);
+  assert.match(depthDetail(),/Sold out/);
+  depthColumn(5);
+  assert.match(depthDetail(),/Price breakdown unavailable/);
+  d.getElementById("pd-next").click();
+  assert.match(depth.querySelector("[data-depth-pages]").textContent,/9–16 of 24/);
+  d.getElementById("pd-prev").click();
   const periodControl = d.getElementById("lh-inspect");
   assert.equal(periodControl.max,"23");
   assert.equal(d.getElementById("lh-stat").disabled,true);

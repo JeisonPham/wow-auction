@@ -42,7 +42,9 @@ class BlizzardTests(unittest.TestCase):
             {"item": {"id": 2}, "quantity": 1, "bid": 1},
             {"item": {"id": 3}, "quantity": 10, "buyout": 40},
         ]}
-        commodities = {"auctions": [{"item": {"id": 3}, "quantity": 150, "unit_price": 21}]}
+        commodities = {"auctions": [{"item": {"id": 3}, "quantity": 120, "unit_price": 21},
+                                   {"item": {"id": 3}, "quantity": 30, "unit_price": 21},
+                                   {"item": {"id": 3}, "quantity": 5, "unit_price": 22}]}
         opener = Mock()
         opener.open.side_effect = [response({"access_token": "fake-token"}), response(regular, 150),
                                    response(commodities, 180, compressed=True)]
@@ -50,8 +52,9 @@ class BlizzardTests(unittest.TestCase):
         self.assertEqual(book["modified"], [150, 180])
         self.assertEqual(book["items"], {1: dict(total=31, units=2, at=150), 3: dict(total=21, units=1, at=180)})
         self.assertEqual(book["depth"], [{1: [[2, 31, 2], [5, 81, 1]], 3: [[10, 40, 1]]},
-                                         {3: [[1, 21, 150]]}])
-        self.assertEqual(book["commodity_counts"], {3: 1})
+                                         {3: [[1, 21, 150], [1, 22, 5]]}])
+        self.assertEqual(book["commodity_counts"], {3: 3})
+        self.assertEqual(book["commodity_price_counts"], {3:{21:2,22:1}})
         login, auctions, goods = [call.args[0] for call in opener.open.call_args_list]
         self.assertEqual(login.full_url, "https://oauth.battle.net/token")
         self.assertEqual(login.get_header("Authorization"), "Basic dGVzdDpzZWNyZXQ=")

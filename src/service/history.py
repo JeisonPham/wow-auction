@@ -97,7 +97,7 @@ def budget(lots, available, need, floor, price):
     # The archive stores the same ordered cumulative price levels as the dashboard.
     levels = json.loads(lots)
     rank = max(need, (available * floor + 99) // 100)
-    _, total, size = levels[bisect.bisect_left(levels, [rank])]
+    _, total, size = levels[bisect.bisect_left(levels, [rank])][:3]
     value = (need * total + size - 1) // size
     return value if value <= MAX else None
 
@@ -124,7 +124,7 @@ def fetch(db, query, first, last):
                         if query["floor"] is not None else (None if unit is None or need * unit > MAX else math.ceil(need * unit)))
             rows.append([hour * HOUR, unit, purchase])
         result[item] = rows
-    return dict(days=28, timezone="UTC", items=result)
+    return dict(days=28, timezone="Etc/GMT+8", timezone_label="PST", items=result)
 
 
 def archive(db, items, first, last):

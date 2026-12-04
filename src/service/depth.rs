@@ -7,6 +7,7 @@ use crate::{
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 
 #[derive(Serialize)]
 pub(super) struct Depth {
@@ -19,6 +20,33 @@ pub(super) struct Depth {
 
 fn compare_price(a: &[u64; 3], b: &[u64; 3]) -> Ordering {
     (u128::from(a[1]) * u128::from(b[0])).cmp(&(u128::from(b[1]) * u128::from(a[0])))
+}
+
+// Keep equal-price stacks of different sizes separate. The first three fields
+// are compatible with existing cumulative ladders. The fourth is the number
+// of auctions, which may differ from purchasable units for commodities.
+pub(super) type ArchivedLevel = (u64, u64, u64, Option<u64>);
+pub(super) fn archived_levels(
+    lots: &[[u64; 3]],
+    listings: Option<u64>,
+    counts_by_price: Option<&BTreeMap<u64, u64>>,
+) -> Vec<ArchivedLevel> {
+    let stack_counts_known = listings == Some(lots.iter().map(|lot| lot[2]).sum());
+    let mut sorted = lots.to_vec();
+    sorted.sort_unstable_by(|a, b| compare_price(a, b).then(a[0].cmp(&b[0])));
+    let mut cumulative = 0;
+    sorted
+        .into_iter()
+        .map(|[size, buyout, count]| {
+            cumulative += size * count;
+            let auctions = if stack_counts_known {
+                Some(count)
+            } else {
+                counts_by_price.and_then(|prices| prices.get(&buyout).copied())
+            };
+            (cumulative, buyout, size, auctions)
+        })
+        .collect()
 }
 
 pub(super) fn levels(lots: &[[u64; 3]]) -> Vec<[u64; 3]> {
@@ -172,5 +200,33 @@ impl Request {
         quote["quantity"] = self.quantity.into();
         quote["floor"] = self.floor.into();
         quote
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archive_keeps_stack_sizes_and_actual_commodity_auction_counts() {
+        let stacks = [[5, 50, 1], [1, 10, 2], [2, 22, 1]];
+        assert_eq!(
+            archived_levels(&stacks, Some(4), None),
+            [
+                (2, 10, 1, Some(2)),
+                (7, 50, 5, Some(1)),
+                (9, 22, 2, Some(1))
+            ]
+        );
+        let units = [[1, 38, 12], [1, 69, 15]];
+        let counts = BTreeMap::from([(38, 2), (69, 3)]);
+        assert_eq!(
+            archived_levels(&units, Some(5), Some(&counts)),
+            [(12, 38, 1, Some(2)), (27, 69, 1, Some(3))]
+        );
+        assert_eq!(
+            archived_levels(&units, Some(5), None),
+            [(12, 38, 1, None), (27, 69, 1, None)]
+        );
     }
 }

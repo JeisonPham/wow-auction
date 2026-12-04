@@ -1,4 +1,4 @@
-// Each hourly sample is [UTC hour start, observed unit price, budget for the requested quantity].
+// Each hourly sample is [hour start in Unix seconds, observed unit price, budget for the requested quantity].
 // The reversed sign is the IANA convention for fixed-offset Etc/GMT zones.
 const pstZone = "Etc/GMT+8";
 const pstOffsetHours = -8;
@@ -180,7 +180,7 @@ function hourlyChart(columns, url, key, highPrice, dates) {
     ...series.map((s) => s.label + " " + point(s, selected).detail),
   ].join(", ");
   return `<figure class="hourly-chart" style="--chart-periods:${hours.length}" data-chart-key="${esc(key)}" data-chart-url="${esc(url)}">
-    <figcaption><strong>${title}</strong><span>${bestKey}${dates ? "Daily medians · PST" : "28-day medians"}</span></figcaption>
+    <figcaption><strong>${title}</strong><span>${bestKey}${dates ? "Daily medians" : "28-day medians"} · PST</span></figcaption>
     <div class="hour-graph">
       <div class="hour-y" aria-hidden="true"><span>${tick(top)}</span><span>${tick(middle)}</span><span>0</span></div>
       <div class="hour-plot" aria-hidden="true">${bands}${rules}</div>
