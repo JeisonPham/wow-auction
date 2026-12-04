@@ -213,7 +213,7 @@ function bindListingHistory(page, item) {
       Number(interval.value));
     const newRange = [start,end,interval.value].join("/");
     if (newRange !== depthRange) {
-      updateDepth(bins);
+      updateDepth(bins, Number(interval.value));
       depthRange = newRange;
     }
     const count = bins.reduce((total, bin) => total + bin.count, 0);
