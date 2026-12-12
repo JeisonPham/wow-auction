@@ -137,6 +137,54 @@ button:disabled {
   align-items: end;
   flex-wrap: wrap;
 }
+#character-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .65rem 1rem;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 14px;
+}
+#character-panel:empty { display: none; }
+#character-panel label, #character-panel select { min-width: 0; max-width: 100%; }
+#character-panel select { color: var(--text); }
+#character-panel summary { cursor: pointer; }
+#character-panel p { margin: .5rem 0 0; overflow-wrap: anywhere; }
+#character-panel .character-notice { flex-basis: 100%; margin: 0; color: var(--gold); }
+.character-info { flex: 1 1 270px; }
+.character-info small { display: block; margin-top: .2rem; font-weight: 400; }
+#character-panel .character-login {
+  border: 1px solid #388ddc;
+  background: #17558b;
+  color: #fff;
+  font-weight: 600;
+}
+#character-panel .character-login:hover { background: #1965a7; }
+
+body:not(.market-view, .route-view) .controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 12px 16px;
+}
+body:not(.market-view, .route-view) .controls :is(label, input, select) {
+  min-width: 0;
+  width: 100%;
+  text-overflow: ellipsis;
+}
+#clearFilters { justify-self: start; font-size: 14px; }
+@media (min-width: 1000px) {
+  body:not(.market-view, .route-view) .controls .sort-label { grid-column: span 2; }
+}
+@media (max-width: 580px) {
+  body:not(.market-view, .route-view) .controls {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 12px;
+    gap: 10px;
+  }
+  body:not(.market-view, .route-view) .controls :is(.search, #materialLabel, .sort-label) { grid-column: 1 / -1; }
+}
 label {
   display: grid;
   gap: 4px;
@@ -549,6 +597,7 @@ form[data-item-budget] { margin-bottom: 1rem; }
 .chart-empty { color:var(--muted); margin:15px 0 0; border-top:1px solid var(--line); padding-top:10px; }
 @media(max-width:760px) { .route-columns,.material-grid { grid-template-columns:1fr; } }
 .route-row { cursor: pointer; }
+.route-row .matched-material { display: block; max-width: 20rem; white-space: normal; }
 .route-row:hover, .route-row:focus-within { background: #1b2c3c; }
 
 a.item-link, .item-report a { color: var(--gold); text-underline-offset: 3px; }

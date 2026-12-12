@@ -59,6 +59,7 @@ impl Pages {
         meta.pop(); // append the requested items and slots to this object
         let mut market_rows = Vec::with_capacity(items.len());
         let mut overview = Vec::new();
+        let mut ingredient_ids = BTreeSet::new();
         let mut summaries = serde_json::Map::new();
         let mut parts = HashMap::new();
         for mut item in items {
@@ -120,16 +121,28 @@ impl Pages {
                 if r["timing"].is_object() {
                     row["timing"] = project(&r["timing"], &["elapsed_seconds", "assumed_cast"]);
                 }
+                row["required_skills"] = json!(crate::professions::route_skills(r));
+                let mut inputs = BTreeSet::new();
                 if let Some(stages) = r["stages"].as_array().filter(|s| !s.is_empty()) {
                     row["stages"] = json!([true]);
                     for stage in stages {
                         materials.extend(stage["item"].as_u64());
-                        add_ids(&mut materials, &stage["inputs"]);
+                        add_ids(&mut inputs, &stage["inputs"]);
                         add_ids(&mut materials, &stage["outputs"]);
                     }
                 }
-                for field in ["inputs", "outputs", "final_inputs"] {
-                    add_ids(&mut materials, &r[field]);
+                add_ids(&mut inputs, &r["inputs"]);
+                add_ids(&mut inputs, &r["final_inputs"]);
+                materials.extend(&inputs);
+                add_ids(&mut materials, &r["outputs"]);
+                // Only consumed reagents belong in the filter. A vendor flip or
+                // standalone disenchant also has a purchase, but no recipe.
+                if matches!(
+                    r["kind"].as_str(),
+                    Some("craft" | "craft_auction" | "craft_disenchant")
+                ) {
+                    ingredient_ids.extend(inputs.iter().copied());
+                    row["material_ids"] = json!(inputs);
                 }
                 for slot in r["trials"]
                     .as_object()
@@ -187,8 +200,13 @@ impl Pages {
                 item["id"].as_u64(),
             )
         });
+        let mut material_names = serde_json::Map::new();
         for (rank, item) in market_rows.iter_mut().enumerate() {
             item["market_rank"] = json!(rank);
+            let id = item["id"].as_u64().unwrap();
+            if ingredient_ids.contains(&id) {
+                material_names.insert(id.to_string(), item["name"].clone());
+            }
         }
         if let Some(daily) = daily {
             report["daily_market"] = daily;
@@ -203,6 +221,7 @@ impl Pages {
         let market = Body::encode(bytes(report));
         report.as_object_mut().unwrap().remove("daily_market");
         report["delivery"] = json!("overview");
+        report["material_names"] = material_names.into();
         report["items"] = overview.into();
         report["trial_results"] = summaries.into();
         Self {
@@ -286,4 +305,54 @@ fn home_row(item: &Value, prefix: &str) -> String {
         );
     format!("<tr><td><a class=\"rowname\" href=\"{prefix}/item?item={id}&amp;from=market\">{name} <span class=\"id\">#{id}</span></a></td><td>{}</td><td>{}</td><td>{units}</td><td>{checked}</td></tr>",
         money(item["estimate"].as_f64()),money(item["checked_price"].as_f64()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overview_indexes_only_consumed_reagents_and_all_required_ranks() {
+        // A saved full dashboard has ingredients and stages, without filter fields.
+        let mut report = json!({"trial_results": [], "items": [
+            {"id":1, "name":"Ore", "routes":[]},
+            {"id":2, "name":"Bar", "routes":[]},
+            {"id":3, "name":"Dust", "routes":[]},
+            {"id":4, "name":"Shard", "routes":[]},
+            {"id":5, "name":"Ring", "routes":[
+                {"kind":"craft_disenchant", "requirements":{"profession":"Blacksmithing","skill":65},
+                 "enchanting_rank":25, "inputs":[{"id":1}], "final_inputs":[{"id":2},{"id":3}],
+                 "outputs":[{"id":4}], "stages":[
+                    {"action":"craft","requirements":{"profession":"Blacksmithing","skill":"80"},"inputs":[{"id":1}]},
+                    {"action":"craft","requirements":{"profession":"Tailoring","skill":15},"inputs":[{"id":2}]},
+                    {"action":"disenchant","skill":50,"outputs":[{"id":3},{"id":4}]}
+                 ]},
+                {"kind":"craft", "profession":"Tailoring","requirements":{"skill":110},
+                 "stages":[{"action":"craft", "requirements":{"profession":"Tailoring"}}]},
+                {"kind":"craft_auction","inputs":[{"id":1}]},
+                {"kind":"disenchant","requirements":{"skill":25},"inputs":[{"id":5}]},
+                {"kind":"vendor","inputs":[{"id":5}]}
+            ]}
+        ]});
+        let pages = Pages::build(&mut report, "");
+        let overview: Value = serde_json::from_slice(&pages.overview.plain).unwrap();
+        assert_eq!(
+            overview["material_names"],
+            json!({"1":"Ore","2":"Bar","3":"Dust"})
+        );
+        let routes = &overview["items"][0]["routes"];
+        assert_eq!(routes[0]["material_ids"], json!([1, 2, 3]));
+        assert_eq!(
+            routes[0]["required_skills"],
+            json!({"Blacksmithing":80,"Enchanting":50,"Tailoring":15})
+        );
+        assert_eq!(routes[1]["required_skills"], json!({"Tailoring":null}));
+        assert_eq!(routes[2]["required_skills"], json!({"Crafting":null}));
+        assert_eq!(routes[3]["required_skills"], json!({"Enchanting":25}));
+        assert_eq!(routes[4]["required_skills"], json!({}));
+        assert!(routes[3].get("material_ids").is_none());
+        assert!(routes[4].get("material_ids").is_none());
+        let home: Value = serde_json::from_slice(&pages.home.plain).unwrap();
+        assert!(home.get("material_names").is_none());
+    }
 }

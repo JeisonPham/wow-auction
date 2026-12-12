@@ -25,6 +25,7 @@ pub(super) struct Market {
 pub(super) struct Registry {
     pub entries: Vec<Arc<Market>>,
     index: Arc<[u8]>,
+    accounts: battlenet::Accounts,
 }
 
 fn home_scope(root: &Path, primary: &Scope) -> Result<Scope> {
@@ -166,6 +167,7 @@ impl Registry {
         Ok(Self {
             entries,
             index: serde_json::to_vec(&index).unwrap().into(),
+            accounts: battlenet::Accounts::new(),
         })
     }
 
@@ -203,6 +205,13 @@ impl Registry {
                 return fail(req, 422, "URL and request market differ");
             }
             market = selected;
+        }
+        if matches!(
+            route,
+            "/api/characters" | "/auth/battlenet/login" | "/auth/battlenet/logout"
+        ) || path == battlenet::CALLBACK
+        {
+            return self.accounts.serve(req, market, route);
         }
         handle(req, market, route);
     }

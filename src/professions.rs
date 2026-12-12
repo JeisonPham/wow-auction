@@ -3,7 +3,7 @@ use crate::{
     scan::{Recipe, Snapshot},
 };
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const PRIMARY: [&str; 9] = [
     "Alchemy",
@@ -19,6 +19,44 @@ const PRIMARY: [&str; 9] = [
 
 fn number(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| value.as_str()?.parse().ok())
+}
+
+// Keep separate ranks for different professions. If even one recipe lacks a
+// recorded rank, the minimum for that profession cannot be established.
+pub(crate) fn route_skills(route: &Value) -> BTreeMap<String, Option<u64>> {
+    let mut skills = BTreeMap::new();
+    let mut require = |profession: &str, skill: &Value| {
+        let rank = number(skill).filter(|&n| n > 0);
+        skills
+            .entry(profession.to_owned())
+            .and_modify(|old: &mut Option<u64>| {
+                *old = old.zip(rank).map(|(a, b)| a.max(b));
+            })
+            .or_insert(rank);
+    };
+    for step in std::iter::once(route).chain(route["stages"].as_array().into_iter().flatten()) {
+        let action = step["kind"].as_str().or_else(|| step["action"].as_str());
+        let req = &step["requirements"];
+        match action {
+            Some("vendor") => continue,
+            Some("disenchant") => require("Enchanting", step.get("skill").unwrap_or(&req["skill"])),
+            _ => {
+                let profession = req["profession"]
+                    .as_str()
+                    .or_else(|| step["profession"].as_str())
+                    .filter(|name| !name.is_empty());
+                if let Some(name) = profession {
+                    require(name, &req["skill"]);
+                } else {
+                    require("Crafting", &Value::Null);
+                }
+                if action == Some("craft_disenchant") {
+                    require("Enchanting", &step["enchanting_rank"]);
+                }
+            }
+        }
+    }
+    skills
 }
 
 fn craft_level_floor(req: &Value) -> Option<u64> {

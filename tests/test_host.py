@@ -1,6 +1,7 @@
 """Black-box checks for a real native HTTP server and on-disk restart."""
 
 import gzip
+from http.client import HTTPConnection
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import tempfile
 import time
 import unittest
 import urllib.request
+from urllib.parse import parse_qs, urlsplit
 from pathlib import Path
 from urllib.error import HTTPError
 
@@ -41,6 +43,7 @@ class HostTests(unittest.TestCase):
             WOW_BROKER_URLS="",
             WOW_BLIZZARD_CLIENT_ID="",
             WOW_BLIZZARD_CLIENT_SECRET="",
+            WOW_BATTLENET_REDIRECT_URI="",
         )
         env.update(options)
         env.pop("WOW_UPLOAD_TOKEN_FILE", None)
@@ -79,6 +82,99 @@ class HostTests(unittest.TestCase):
             response = e
         with response:
             return response.status, response.read(), response.headers
+
+    @unittest.skipIf(os.name == "nt", "The mock provider uses a Unix executable script")
+    def test_battlenet_browser_session(self):
+        self.assertFalse(json.loads(self.req("/api/characters")[1])["enabled"])
+        self.assertEqual(self.req("/auth/battlenet/login", body=b"")[0], 503)
+        self.stop()
+        origin = "https://auction.example"
+        callback = "/auth/battlenet/callback"
+        # No real provider or client credentials are needed. The helper receives the
+        # code only on stdin and must not inherit the scanner upload credential.
+        helper = Path(self.temp.name) / "fake-provider"
+        helper.write_text(f"#!{sys.executable}\n" + """
+import json, os, sys
+if sys.argv[1:3] != ["-I","-c"]:
+    sys.exit(1)
+assert "WOW_UPLOAD_TOKEN" not in os.environ
+request = json.load(sys.stdin)
+assert request == {"code":"once+only&test","region":"Forever-EU",
+                   "redirect_uri":"https://auction.example/auth/battlenet/callback"}
+print(json.dumps({"access_token":"omit", "characters":[{"id":11,"name":"Private Hero","level":42,
+    "faction":"Horde","ruleset":"Roleplay PvP","class":"Mage","professions":{"Tailoring":225},
+    "extra":"omit"}]}))
+""")
+        helper.chmod(0o700)
+        self.start(WOW_BLIZZARD_PYTHON=str(helper), WOW_BLIZZARD_CLIENT_ID="public-id",
+                   WOW_BLIZZARD_CLIENT_SECRET="private-secret", WOW_BATTLENET_REDIRECT_URI=origin+callback,
+                   WOW_MARKETS="Forever-EU/Roleplay PvP-Horde")
+        prefix = "/m/Forever-EU/Roleplay%20PvP-Horde"
+        path = prefix + "/auth/battlenet/login"
+        headers = {"Origin":origin,"X-WoW-Character":"1","X-WoW-View":"professions"}
+        self.assertEqual(self.req(path, body=b"", headers={"Origin":origin})[0],403)
+        self.assertEqual(self.req(path, body=b"", headers={**headers,"Origin":"https://other.example"})[0],403)
+        status, body, response = self.req(path, body=b"", headers=headers)
+        self.assertEqual(status,200)
+        self.assertNotIn(b"private-secret",body)
+        authorization = urlsplit(json.loads(body)["url"])
+        self.assertEqual((authorization.scheme,authorization.netloc,authorization.path),
+                         ("https","oauth.battle.net","/authorize"))
+        params = parse_qs(authorization.query)
+        self.assertEqual(params["redirect_uri"], [origin+callback])
+        self.assertEqual(params["scope"], ["wow.profile"])
+        self.assertEqual(params["response_type"], ["code"])
+        self.assertEqual(params["client_id"], ["public-id"])
+        state = params["state"][0]
+        self.assertRegex(state, r"^[0-9a-f]{64}$")
+        login = response["Set-Cookie"].split(";")[0]
+        self.assertNotIn(state, login)
+
+        def finish(query, cookie):
+            conn = HTTPConnection(urlsplit(self.url).netloc, timeout=5)
+            try:
+                conn.request("GET",callback+"?"+query,headers={"Cookie":cookie})
+                res = conn.getresponse()
+                self.assertEqual(res.status,303)
+                self.assertEqual(res.headers["Referrer-Policy"],"no-referrer")
+                self.assertIn("no-store",res.headers["Cache-Control"])
+                self.assertNotIn("code=",res.headers["Location"])
+                return res.headers
+            finally:
+                conn.close()
+
+        query = "state="+state+"&code=once%2Bonly%26test"
+        self.assertIn("expired",finish(query,"")["Location"])
+        self.assertIn("expired",finish(query+"&state=wrong",login)["Location"])
+        result = finish(query,login)
+        self.assertEqual(result["Location"],prefix+"/?bnet=ok#professions")
+        self.assertIn("expired",finish(query,login)["Location"])
+        cookie = next(c for c in result.get_all("Set-Cookie") if c.startswith("__Host-wam-session="))
+        for part in ["HttpOnly","SameSite=Lax","Secure","Path=/"]:
+            self.assertIn(part,cookie)
+        browser = {"Cookie":cookie.split(";")[0]}
+        status, body, cache = self.req(prefix+"/api/characters",headers=browser)
+        self.assertEqual(status,200)
+        self.assertIn("no-store",cache["Cache-Control"])
+        self.assertNotIn(b"omit",body)
+        self.assertEqual(json.loads(body)["characters"][0]["professions"],{"Tailoring":225})
+        self.assertEqual(json.loads(self.req("/api/characters",headers=browser)[1])["characters"],[])
+        self.assertEqual(json.loads(self.req(prefix+"/api/characters")[1])["characters"],[])
+        self.assertNotIn(b"Private Hero",self.req(prefix+"/api/report",headers=browser)[1])
+        # A cancelled or unsuccessful refresh keeps the existing roster intact.
+        for reason, outcome in [("error=access_denied", "cancelled"), ("code=bad%0Dcode", "failed")]:
+            status, body, response = self.req(path, body=b"", headers={**headers,**browser})
+            self.assertEqual(status,200)
+            auth = urlsplit(json.loads(body)["url"])
+            new_state = parse_qs(auth.query)["state"][0]
+            new_cookie = response["Set-Cookie"].split(";")[0]
+            callback_headers = finish("state="+new_state+"&"+reason, new_cookie+"; "+browser["Cookie"])
+            self.assertEqual(callback_headers["Location"],prefix+"/?bnet="+outcome+"#professions")
+            self.assertEqual(json.loads(self.req(prefix+"/api/characters",headers=browser)[1])["characters"][0]["id"],11)
+        logout = "/auth/battlenet/logout"
+        self.assertEqual(self.req(logout,body=b"",headers=browser)[0],403)
+        self.assertEqual(self.req(logout,body=b"",headers={**browser,**headers})[0],200)
+        self.assertFalse(json.loads(self.req(prefix+"/api/characters",headers=browser)[1])["signed_in"])
 
     def test_multi_market_routes_upload_history_and_default_change(self):
         self.stop()

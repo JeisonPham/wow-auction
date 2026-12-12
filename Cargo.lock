@@ -546,6 +546,7 @@ dependencies = [
  "csv",
  "flate2",
  "fs4",
+ "getrandom",
  "num-bigint",
  "num-rational",
  "num-traits",

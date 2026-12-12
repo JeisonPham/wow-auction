@@ -63,6 +63,7 @@ pub(super) struct Asset {
 static ASSETS: LazyLock<HashMap<&'static str, Asset>> = LazyLock::new(|| {
     let files: &[(&str, &[u8])] = &[
         ("/app.css", include_bytes!("../../web/app.css")),
+        ("/characters.js", include_bytes!("../../web/characters.js")),
         (
             "/auction-hall.webp",
             include_bytes!("../../web/auction-hall.webp"),

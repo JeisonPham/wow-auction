@@ -96,6 +96,7 @@ const save = () => {
     sessionStorage[settingsKey] = JSON.stringify(saved);
   } catch {}
 };
+const routeFilterKeys = ["search", "level", "profession", "skill", "material", "access", "route", "profitability", "orderRisk"];
 let report,
   listingBook = new Map(),
   offline = "",
@@ -159,6 +160,9 @@ function setup() {
   });
   $("search").value = p.search;
   $("level").value = p.level;
+  $("skill").value = p.skill || "";
+  $("material").value = p.material || "";
+  $("skillLabel").hidden = $("materialLabel").hidden = $("clearFilters").hidden = v === "market" || !!routePage;
   $("route").value = p.route || "";
   $("profitability").value = p.profitability || "";
   $("orderRisk").value = p.orderRisk || "";
@@ -234,6 +238,89 @@ function reqText(r) {
 }
 const isCraft = (r) =>
   ["craft", "craft_disenchant", "craft_auction"].includes(r.kind);
+
+// The compact overview already carries each profession's highest requirement.
+// Full reports retain the individual recipe and disenchant steps instead.
+const skillCache = new WeakMap();
+function routeSkills(route) {
+  const base = route.baseRoute || route;
+  if (base.required_skills) return base.required_skills;
+  if (skillCache.has(base)) return skillCache.get(base);
+  const skills = Object.create(null);
+  function requireSkill(name, value) {
+    const skill = Number(value);
+    const profession = name || "Crafting";
+    if (!name || !Number.isInteger(skill) || skill <= 0) skills[profession] = null;
+    else if (skills[profession] !== null) skills[profession] = Math.max(skill, skills[profession] || 0);
+  }
+  for (const step of [base, ...(base.stages || [])]) {
+    const action = step.kind || step.action;
+    if (action === "vendor") continue;
+    if (action === "disenchant") requireSkill("Enchanting", step.skill ?? step.requirements?.skill);
+    else {
+      requireSkill(step.requirements?.profession || step.profession, step.requirements?.skill);
+      if (action === "craft_disenchant") requireSkill("Enchanting", step.enchanting_rank);
+    }
+  }
+  skillCache.set(base, skills);
+  return skills;
+}
+function withinSkillLimit(skills, profession, limit) {
+  const required = profession ? [skills[profession]] : Object.values(skills);
+  return required.length > 0 && required.every(skill => skill != null && skill <= limit);
+}
+function skillSummary(route) {
+  return Object.entries(routeSkills(route))
+    .map(([name, skill]) => name + (skill == null ? " (skill unknown)" : " " + skill))
+    .join(" · ");
+}
+
+// Index full shopping lists only on demand. The overview uses its server-built index.
+const materialIndexes = new WeakMap();
+function materialIndex(snapshot) {
+  if (materialIndexes.has(snapshot)) return materialIndexes.get(snapshot);
+  const names = new Map(Object.entries(snapshot.material_names || {}).map(([id, name]) => [Number(id), name]));
+  const inputs = new WeakMap();
+  if (!snapshot.material_names) {
+    for (const item of snapshot.items) for (const route of item.routes) {
+      if (!isCraft(route)) continue;
+      const ids = new Set();
+      const lists = [route.inputs, route.final_inputs, ...(route.stages || []).map(step => step.inputs)];
+      for (const lines of lists) for (const line of lines || []) {
+        ids.add(line.id);
+        names.set(line.id, line.name || listingBook.get(line.id)?.name || "Item #" + line.id);
+      }
+      inputs.set(route, [...ids]);
+    }
+  }
+  const index = {names, inputs};
+  materialIndexes.set(snapshot, index);
+  return index;
+}
+function matchingMaterials(snapshot, query) {
+  const {names, inputs} = materialIndex(snapshot);
+  const exact = /^#?(\d+)$/.exec(query) || /\(#(\d+)\)$/.exec(query);
+  const matches = new Set();
+  if (exact) matches.add(Number(exact[1]));
+  else {
+    const part = query.toLowerCase();
+    for (const [id, name] of names) if (name.toLowerCase().includes(part)) matches.add(id);
+  }
+  return route => {
+    if (!isCraft(route)) return "";
+    const ids = route.material_ids || inputs.get(route) || [];
+    return ids.filter(id => matches.has(id)).map(id => names.get(id) || "Item #" + id).join(", ");
+  };
+}
+let suggestedMaterials;
+function showMaterialOptions() {
+  if (!report) return;
+  const {names} = materialIndex(report);
+  if (names === suggestedMaterials) return;
+  const labels = [...names].map(([id, name]) => name + " (#" + id + ")").sort((a,b) => a.localeCompare(b));
+  $("crafting-materials").innerHTML = labels.map(label => '<option value="' + esc(label) + '"></option>').join("");
+  suggestedMaterials = names;
+}
 function profitability(profit) {
   if (profit == null) return "unknown";
   if (profit > 0) return "profit";
@@ -366,6 +453,7 @@ function render(preserveDraft = false) {
     market = v === "market",
     items = report?.items || [],
     tsm = report?.tsm || {};
+  window.characterPanel?.update(v, report);
   $("floorLabel").hidden = market || p.pricing !== "percentile";
   if (report) {
     $("scope").textContent = report.region + " / " + report.market;
@@ -443,6 +531,10 @@ function render(preserveDraft = false) {
   }
   const profs = new Set();
   const needle = p.search.trim().toLowerCase();
+  const material = p.material?.trim();
+  const materialMatches = !market && material && report ? matchingMaterials(report, material) : null;
+  $("clearFilters").disabled = !window.characterPanel?.active && !routeFilterKeys.some(key => p[key]);
+  if (!market && document.activeElement === $("material")) showMaterialOptions();
   for (const i of items) {
     const match = !needle || (i.name + " " + i.id).toLowerCase().includes(needle);
     if (market) {
@@ -461,6 +553,11 @@ function render(preserveDraft = false) {
       const prof =
         r.profession || (r.kind === "vendor" ? "Vendor" : "Crafting");
       profs.add(prof);
+      if (p.profession && prof !== p.profession) continue;
+      if (p.skill && !withinSkillLimit(routeSkills(r), p.profession, Number(p.skill))) continue;
+      const ingredients = materialMatches?.(base);
+      if (materialMatches && !ingredients) continue;
+      if (window.characterPanel?.active && window.characterPanel.matches(r, routeSkills(r)) === false) continue;
       if (p.profitability && profitability(r.profit) !== p.profitability)
         continue;
       if (
@@ -474,7 +571,6 @@ function render(preserveDraft = false) {
         continue;
       if (
         (match || r.name.toLowerCase().includes(needle)) &&
-        (!p.profession || prof === p.profession) &&
         (!p.level ||
           (r.required_character_level != null &&
             r.required_character_level <= Number(p.level)))
@@ -482,7 +578,7 @@ function render(preserveDraft = false) {
         const order = orderEstimate(i,r,calc(i,r,p),null);
         if (p.orderRisk === "positive_p5" && !(order?.casts > 0 && order.p5 > 0)) continue;
         if (p.orderRisk === "wins90" && !(order?.casts > 0 && order.winPercent >= 90)) continue;
-        rows.push({ i, r, order, key: i.id + "-" + index });
+        rows.push({ i, r, order, ingredients, key: i.id + "-" + index });
       }
     }
   }
@@ -551,7 +647,7 @@ function render(preserveDraft = false) {
   const focusedHour = document.activeElement.closest(".hourly-chart")?.dataset.chartKey;
   $("body").innerHTML = rows
     .slice(start, start + 40)
-    .map(({ i, r, order, key }, j) => {
+    .map(({ i, r, order, ingredients, key }, j) => {
       const open = market && !!p.open[key],
         idx = start + j;
       const expansion = open && isTableSlice(report) ? expandedMarketItem(i) : null;
@@ -569,7 +665,7 @@ function render(preserveDraft = false) {
                 : "<br><small>" +
                   esc(
                     [
-                      r.profession,
+                      skillSummary(r),
                       r.required_character_level == null
                         ? "Character level unknown"
                         : "Character level " + r.required_character_level,
@@ -626,7 +722,8 @@ function render(preserveDraft = false) {
       const rowLink = market
         ? '<button class="rowname" data-row="' + idx + '" aria-expanded="' + open + '">' +
           title + '</button>'
-        : '<a class="rowname" aria-label="' + esc(i.name + " · " + routeLabel(r)) + '" href="' + esc(routeHref(i, r, v)) + '">' + title + '</a>';
+        : '<a class="rowname" aria-label="' + esc(i.name + " · " + routeLabel(r)) + '" href="' + esc(routeHref(i, r, v)) + '">' + title + '</a>' +
+          (ingredients ? '<small class="matched-material">Uses ' + esc(ingredients) + '</small>' : '');
       return (
         (market ? '<tr>' : '<tr class="route-row">') + '<td>' + rowLink + (market ? ' ' + itemLink(i.id, "Prices and listings") : '') + '</td>' +
         cells.map((x) => "<td>" + x + "</td>").join("") +
@@ -1526,19 +1623,20 @@ $("batchSize").oninput = (e) => {
 $("batchSize").onblur = (e) => {
   e.target.value = saved.batchSize;
 };
-for (const key of [
-  "search",
-  "level",
-  "profession",
-  "sort",
-  "access",
-  "route",
-  "profitability",
-  "orderRisk",
-  "pricing",
-  "floor",
-  "trainingCost",
-])
+$("material").onfocus = showMaterialOptions;
+$("clearFilters").onclick = () => {
+  const p = prefs();
+  window.characterPanel?.clear();
+  for (const key of routeFilterKeys) p[key] = "";
+  p.page = 0;
+  setup();
+};
+window.addEventListener("characterchange", () => {
+  if (routePage || view() === "market") return;
+  prefs().page = 0;
+  render();
+});
+for (const key of [...routeFilterKeys, "sort", "pricing", "floor", "trainingCost"])
   $(key).oninput = (e) => {
     prefs()[key] = e.target.value;
     if (key === "floor" || key === "pricing") { warmCustomRoutes(); warmTrials(); }

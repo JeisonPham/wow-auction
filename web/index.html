@@ -16,6 +16,7 @@
     <script src="/route.js" defer></script>
     <script src="/craft-order.js" defer></script>
     <script src="/warm.js" defer></script>
+    <script src="/characters.js" defer></script>
     <script src="/app.js" defer></script>
   </head>
   <body>
@@ -74,6 +75,7 @@
       <div class="market-layout">
       <section id="workspace">
         <div class="directory-heading"><h2>Market prices</h2></div>
+        <div id="character-panel" hidden></div>
         <div class="controls">
           <label class="search"
             ><span class="search-label">Find item</span><input
@@ -82,6 +84,24 @@
               placeholder="Search by name or item ID" /></label
           ><label id="profLabel"
             >Profession<select id="profession"></select></label
+          ><label id="skillLabel" hidden
+            >Max. profession skill<input
+              id="skill"
+              type="number"
+              min="1"
+              max="999"
+              step="1"
+              title="Limit the selected profession across all steps. With All professions, every required skill must be known and within the limit."
+              placeholder="Any" /></label
+          ><label id="materialLabel" hidden
+            >Crafting material<input
+              id="material"
+              type="search"
+              list="crafting-materials"
+              autocomplete="off"
+              title="Find materials used in the final recipe or an intermediate craft."
+              placeholder="Material name or item ID" /></label
+          ><datalist id="crafting-materials"></datalist
           ><label id="routeLabel"
             >Route<select id="route">
               <option value="">All routes</option>
@@ -154,6 +174,7 @@
               required
           /></label>
           <label class="sort-label">Sort by<select id="sort"><option value="name">Item name</option></select></label>
+          <button id="clearFilters" type="button" hidden>Clear filters</button>
         </div>
         <aside id="training" hidden></aside>
         <p id="overview-budget" class="hint" hidden>Optimal orders use recorded reagent stock and assume unlimited gold. About 95% of simulated orders earn at least the 5th-percentile profit shown. Skipped orders earn zero. Auction exits assume a buyer. Open an item to set your available gold.</p>

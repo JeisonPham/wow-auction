@@ -32,7 +32,7 @@ const route = {
   stock: "verified",
   recipe_id: "b",
   profession: "Blacksmithing",
-  requirements: { profession: "Blacksmithing", character_level: 20 },
+  requirements: { profession: "Blacksmithing", skill: 75, character_level: 20 },
   required_character_level: 20,
   characters: ["Ada"],
   inputs: [
@@ -69,6 +69,8 @@ items[5].routes = [
     outputs:[{id:9002,name:"Dust",quantity:1,unit_cost:100}],
     kind: "craft_disenchant",
     profession: "Engineering",
+    requirements: { profession:"Engineering" },
+    enchanting_rank: 25,
     required_character_level: null,
     ready: false,
     advice: "Level an alt with Engineering.",
@@ -102,6 +104,8 @@ items[6].routes = [
         runs: 2,
         inputs: [{ id:1001, name: "Ore", quantity: 6 }],
         requirements: {
+          profession: "Blacksmithing",
+          skill: "125",
           pattern: "Plans: Ring",
           pattern_character_level: 30,
           pattern_quest_level: 35,
@@ -110,6 +114,7 @@ items[6].routes = [
       },
       {
         action: "disenchant",
+        skill: 150,
         name: "Ring",
         item: 9001,
         quantity: 2,
@@ -150,6 +155,7 @@ w.TextDecoder = TextDecoder;
 w.WebAssembly = WebAssembly;
 w.fetch = async (url) => {
   if (url === "/auction.wasm") return new Response(require("./wasm.cjs").bytes, {headers:{"Content-Type":"application/wasm"}});
+  if (url === "/api/characters") return {ok:true,json:async () => ({enabled:false,signed_in:false,characters:[]})};
   if (url !== "/api/dashboard") { historyHits++; throw Error("Unexpected page request " + url); }
   // The native endpoint supplies all item books and hourly observations together.
   for (const item of items) {
@@ -228,7 +234,7 @@ w.Worker = class {
     this.thread.terminate();
   }
 };
-const dashboardScripts = ["web/calculations.js", "web/shopping.js", "web/history.js", "web/daily.js", "web/supply-demand.js", "web/price-depth.js", "web/item.js", "web/route.js", "web/craft-order.js", "web/warm.js", "web/app.js"]
+const dashboardScripts = ["web/calculations.js", "web/shopping.js", "web/history.js", "web/daily.js", "web/supply-demand.js", "web/price-depth.js", "web/item.js", "web/route.js", "web/craft-order.js", "web/warm.js", "web/characters.js", "web/app.js"]
     .map((file) => fs.readFileSync(file, "utf8"))
     .join("\n");
 w.sessionStorage.wam = JSON.stringify({optimizer:{budget:"0"}}); // Older versions used a market-wide cap.
@@ -246,6 +252,76 @@ function visitRoute() {
   visit(a.href);
 }
 const wait = () => new Promise((r) => setTimeout(r, 5));
+async function checkOverviewFilters() {
+  const {window} = new JSDOM(fs.readFileSync("web/index.html", "utf8"), {
+    url:"http://localhost/#opportunities", runScripts:"outside-only",
+  });
+  const doc = window.document;
+  const snapshot = {
+    delivery:"overview", generated_at:at, region:"Forever-US", market:"Normal-Alliance", tsm:{count:2},
+    material_names:{1001:"Ore",1002:"Dark Ore",1003:"Leather"},
+    items:[{id:2000,name:"Buckle",routes:[
+      {kind:"craft",name:"Buckle",profession:"Blacksmithing",required_character_level:10,required_skills:{Blacksmithing:75},
+        material_ids:[1001],screening:{cost:17,profit:83}},
+      {kind:"craft",name:"Buckle",profession:"Blacksmithing",required_character_level:20,required_skills:{Blacksmithing:125},
+        stages:[true],material_ids:[1002],screening:{cost:10,profit:90}},
+      {kind:"craft_auction",name:"Buckle",profession:"Blacksmithing",required_character_level:20,
+        required_skills:{Blacksmithing:null},material_ids:[1003],screening:{cost:25,profit:70}},
+    ]}],
+  };
+  const requests = [];
+  Object.assign(window,{TextEncoder,TextDecoder,WebAssembly});
+  window.fetch = async (url,options) => {
+    if (url === "/auction.wasm") return w.fetch(url);
+    if (url === "/api/characters") return {ok:true,json:async () => ({
+      enabled:true,signed_in:true,session_region:"US",region:"US",expires_in:600,
+      characters:[
+        {id:123,name:"Ada",level:20,ruleset:"Normal",faction:"Alliance",professions:{Blacksmithing:75}},
+        {id:124,name:"Artisan",level:20,ruleset:"Normal",faction:"Alliance",professions:{Blacksmithing:125}},
+        {id:125,name:"Alt",level:10,ruleset:"Normal",faction:"Alliance",professions:null},
+        {id:126,name:"Rival",level:20,ruleset:"Normal",faction:"Horde",professions:{}},
+      ],
+    })};
+    requests.push(options.headers["X-WoW-Dashboard"]);
+    return {ok:true,headers:{get:() => null},json:async () => snapshot};
+  };
+  try {
+    window.eval(dashboardScripts);
+    const count = () => doc.querySelectorAll("#body > tr").length;
+    for (let n=0; n<200 && !doc.getElementById("character"); n++) await wait();
+    assert.equal(count(),3);
+    const character = doc.getElementById("character");
+    const selectCharacter = id => {
+      character.value = id;
+      character.dispatchEvent(new window.Event("change"));
+    };
+    assert.equal(character.querySelector("optgroup[disabled] option").value,"126");
+    selectCharacter("123");
+    assert.equal(count(),1);
+    assert.match(doc.getElementById("body").textContent,/Blacksmithing 75/);
+    assert.ok(!window.sessionStorage.wam.includes("Ada"));
+    selectCharacter("125");
+    assert.equal(count(),1,"unavailable professions still permit filtering by character level");
+    selectCharacter("124");
+    assert.equal(count(),2,"a known profession excludes an unknown skill requirement");
+    doc.getElementById("clearFilters").click();
+    assert.equal(doc.getElementById("character").value,"");
+    assert.equal(count(),3);
+    const input = doc.getElementById("material");
+    input.value = "ore";
+    input.dispatchEvent(new window.Event("input"));
+    assert.equal(count(),2);
+    assert.deepEqual([...doc.querySelectorAll(".matched-material")].map(el => el.textContent).sort(),["Uses Dark Ore","Uses Ore"]);
+    input.value = "Dark Ore (#1002)";
+    input.dispatchEvent(new window.Event("input"));
+    assert.equal(count(),1);
+    assert.match(doc.getElementById("body").textContent,/Chained.*Blacksmithing 125/);
+    doc.getElementById("skill").value = "124";
+    doc.getElementById("skill").dispatchEvent(new window.Event("input"));
+    assert.equal(count(),0);
+    assert.deepEqual(requests,["overview"],"filtering the overview must not request the full dashboard");
+  } finally { window.close(); }
+}
 async function runSimulation() {
   d.querySelector("#sim-form button").click();
   for (let n = 0; n < 300 && !d.querySelector("#sim-result dl"); n++)
@@ -279,6 +355,7 @@ async function runSimulation() {
   daily.querySelector("summary").click();
 
   assert.equal(d.querySelector("#catalog-size").textContent,"43");
+  await checkOverviewFilters();
   assert.equal(d.querySelector("#recipe-count").textContent,"2,051");
   assert.equal(d.querySelector("#coverage").textContent,"1");
   assert.equal(d.querySelector("#market-feeds").open,true);
@@ -292,6 +369,8 @@ async function runSimulation() {
   assert.equal(d.activeElement.id,"search");
   assert.equal(w.location.hash,"");
   assert.equal(d.querySelector("#batchSizeLabel").hidden, true);
+  assert.equal(d.querySelector("#skillLabel").hidden, true);
+  assert.equal(d.querySelector("#materialLabel").hidden, true);
   assert.equal(d.querySelector("#profitabilityLabel").hidden, true);
   assert.equal(d.querySelectorAll("#body>tr").length, 40);
   assert.equal(d.querySelector("#blizzard-stats").hidden, false);
@@ -347,6 +426,43 @@ async function runSimulation() {
     el.value = value;
     el.oninput({ target: el });
   };
+  assert.equal(d.querySelector("#skillLabel").hidden,false);
+  assert.equal(d.querySelector("#materialLabel").hidden,false);
+  assert.match(overviewRows().find(row => row.includes("Chained")),/Blacksmithing 125.*Enchanting 150/);
+  filter("skill","74");
+  assert.equal(overviewRows().length,0);
+  filter("skill","75");
+  assert.equal(overviewRows().length,1);
+  assert.match(overviewRows()[0],/Buckle.*Blacksmithing 75/);
+  filter("skill","125");
+  assert.equal(overviewRows().length,1,"all professions includes the disenchant rank");
+  filter("profession","Blacksmithing");
+  assert.equal(overviewRows().length,2,"a profession-specific limit applies to all its steps");
+  const reagentFilter = d.getElementById("material");
+  reagentFilter.focus();
+  assert.deepEqual([...reagentFilter.list.options].map(option => option.value),["Dust (#9002)","Ore (#1001)"]);
+  filter("material","dUS");
+  assert.equal(overviewRows().length,1);
+  assert.match(overviewRows()[0],/Chained/);
+  filter("skill","124");
+  assert.equal(overviewRows().length,0,"the intermediate craft needs skill 125");
+  filter("skill","");
+  filter("profession","");
+  filter("material","9002");
+  assert.equal(overviewRows().length,1,"disenchant outputs alone are not consumed materials");
+  filter("material","Ore (#1001)");
+  assert.equal(overviewRows().length,3);
+  filter("skill","150");
+  assert.equal(overviewRows().length,2,"unknown recipe skills cannot pass the limit");
+  visit("/#market");
+  assert.equal(d.getElementById("clearFilters").hidden,true);
+  visit("/#opportunities");
+  assert.equal(reagentFilter.value,"Ore (#1001)");
+  assert.equal(d.getElementById("skill").value,"150");
+  assert.equal(overviewRows().length,2);
+  d.getElementById("clearFilters").click();
+  assert.deepEqual(overviewRows(),uncappedRows);
+  assert.equal(d.getElementById("clearFilters").disabled,true);
   for (const risk of ["wins90","positive_p5"]) {
     filter("orderRisk",risk);
     assert.equal(overviewRows().length,1);

@@ -73,6 +73,18 @@ For a host that gave you an exact endpoint, use `--upload-url "https://auction.e
 
 **During play**, use **Recheck route** before buying or **Follow** to recheck the selected route about once a minute while the panel and auction house stay open. Type `/reload` after a completed recheck when you want the web dashboard to receive it. [In-game opportunity controls](#find-opportunities-at-the-auction-house)
 
+### Enable Battle.net character sign-in
+
+The dashboard can import the signed-in player’s WoW Forever characters for the selected region. The profession and material filters also work without signing in.
+
+1. In the [Battle.net developer portal](https://develop.battle.net/access/clients), create a client or edit the one already used for auctions. Add the exact HTTPS redirect URL for your dashboard, for example `https://auction.example.com/auth/battlenet/callback`. Every market uses the same callback.
+2. Run `python3 start.py --init-only` on the server to add missing settings to `.env`. Fill in `WOW_BLIZZARD_CLIENT_ID`, `WOW_BLIZZARD_CLIENT_SECRET` and `WOW_BATTLENET_REDIRECT_URI`. Use the full registered URL for the last setting. The same client credentials enable Blizzard auction updates. Leave the redirect URL blank to run auction updates alone.
+3. Rebuild with `docker compose up -d --build --wait`, or restart the native server. Open the dashboard on the registered domain, choose **Opportunities** or **Professions**, and select **Sign in with Battle.net**. Grant access to your WoW profile, then choose a character. **Refresh characters** repeats the import.
+
+The dashboard requests the `wow.profile` permission. It keeps a private roster in server memory for up to eight hours, identified by an HTTP-only browser cookie. The import process discards the access token after reading the roster. **Sign out** removes the dashboard session. Restarting the server also clears sessions. Choosing another region requires a new import.
+
+Characters with a known different faction or ruleset appear under **Other auction houses**. Switch the auction house to use one of them. A character with missing market information is labeled **Market unconfirmed**. Battle.net can list a character before its profession profile is available. When that happens, the dashboard applies the available character level and you can enter a profession skill manually. [Forever profile availability](https://blizzard.pinta.land/forever/characters-and-guilds/)
+
 ### Connect the Blizzard Auction House API
 
 1. Sign in to Battle.net, choose **Create New Client**, and enter a client name and intended use. Open **Manage Client** to copy the **Client ID** and **Client Secret**. The scanner uses the server-to-server client credentials flow. [Battle.net Developer Portal – API Access](https://develop.battle.net/access/clients)
@@ -157,6 +169,12 @@ To publish the new prices to the web dashboard, type `/reload` after scanning an
 ### Use the web dashboard
 
 Open **Opportunities** or **Professions** to see all crafts the planner evaluates for your market, including unlearned recipes and crafts with insufficient reagent stock. **Profit per run** defaults to **All margins**. Choose **Profitable** for gains above zero, **Break-even** for zero profit, **Loss** for negative profit, or **Unknown** when the planner lacks a cost or sale value. Check the **Stock** column separately for reagent availability.
+
+**Max. profession skill** limits recipes to a skill rank you enter. For example, choose Tailoring and enter 150 to find tailoring routes that require at most 150 Tailoring, including intermediate tailoring steps. With **All professions**, each required skill must fit under the limit. The list shows the highest required rank for each profession in a route. A skill limit excludes unknown ranks for the skills being checked and excludes routes with no skill requirement.
+
+**Crafting material** matches a partial name, an exact item ID or a suggestion from the list. For example, typing `Linen Cloth` finds crafts that consume it directly or in an intermediate step. Matching ingredients appear below the item name. Combine material and skill filters with the existing profit, access and route controls. **Clear filters** also clears the character selection.
+
+Picking a **Battle.net character** checks the character’s level and available profession ranks against the entire route, including disenchanting. For a character with known ranks, each required profession must be present and meet the requirement. Recipe ownership and **Ready now** still use the in-game roster uploaded for the market. [Set up character import](#enable-battlenet-character-sign-in)
 
 **Price basis** defaults to **Monte Carlo forecast** in Opportunities and Professions. The table compares mean one-run profits and shows how often each route earns gold in 512 repeatable trials. The one-run forecast drives the margin filter. **Optimal order**, **Expected order profit** and **Mean gold/hour** use Monte Carlo trials of the recommended quantity against recorded reagent listings. Both overview tables assume unlimited purchasing gold. Reagent availability, whole-stack costs and the maximum craft count still limit each order. The hourly column also shows the standard deviation (SD). New Opportunities views sort by expected order profit. Use **Order risk** to keep orders that made gold in at least 90% of trials or whose 5th-percentile profit was positive. Sort by **5th-percentile order profit** to rank the downside for the entire order. Skipped orders contribute zero profit. Auction sales assume a buyer at the modeled price. Open a craft route to set **Available gold** for that item. **Find optimal craft quantity** also lets you adjust the maximum crafts or uncertainty settings. The price deviation defaults to 10% and follows your last simulation setting in this tab.
 

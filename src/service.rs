@@ -1,4 +1,5 @@
 mod assets;
+mod battlenet;
 mod blizzard;
 mod broker_poll;
 mod dashboard;
